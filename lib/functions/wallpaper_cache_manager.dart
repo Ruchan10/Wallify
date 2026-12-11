@@ -35,6 +35,10 @@ class WallpaperCacheManager {
   static String _safeName(String id) =>
       id.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
 
+  /// Where [wallpaper] is cached, in the directory [cacheDirPath] returns.
+  static String pathFor(String dir, Wallpaper wallpaper) =>
+      '$dir/${_safeName(wallpaper.id)}.jpg';
+
   static Future<String?> downloadAndCache(Wallpaper wallpaper) async {
     try {
       final dir = await _cacheDir();
@@ -176,7 +180,7 @@ class WallpaperCacheManager {
   /// would only take effect once its images had all downloaded.
   static Future<void> retainOnly(List<Wallpaper> pool) async {
     final dir = await cacheDirPath();
-    final inPool = {for (final w in pool) '$dir/${_safeName(w.id)}.jpg'};
+    final inPool = {for (final w in pool) pathFor(dir, w)};
     final cached = await UserSharedPrefs.getCachedWallpaperPaths();
     await UserSharedPrefs.saveCachedWallpaperPaths(
       cached.where(inPool.contains).toList(),

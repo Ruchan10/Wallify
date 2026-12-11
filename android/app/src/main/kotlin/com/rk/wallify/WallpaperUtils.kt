@@ -345,7 +345,7 @@ object WallpaperUtils {
                     if (imageUrls.isEmpty()) {
                         WorkerLogger.w(context, "Wallify", "No image URLs found, fetching new ones from APIs...")
                         Log.w("Wallify", "No image URLs found, fetching new ones from APIs...")
-                        val fetched = fetchImagesFromAllSources(context)
+                        val fetched = fetchFreshWallpapers(context)
                         if (fetched.isEmpty()) {
                             WorkerLogger.e(context, "Wallify", "Could not fetch any wallpapers, aborting.")
                             Log.e("Wallify", "Could not fetch any wallpapers, aborting.")
@@ -389,14 +389,14 @@ object WallpaperUtils {
             var home: PickedWallpaper? = null
             var lock: PickedWallpaper? = null
             if (resolvedLocation != 2) {
-                home = pickWallpaper(context, imageSources, screenW, screenH, isStopped)
+                home = pickWallpaper(context, imageSources, emptySet(), screenW, screenH, isStopped)
                     ?: return noWallpaperFound(context, isStopped, "home")
                 imageSources.remove(home.path)
             }
             if (resolvedLocation != 1) {
                 // With both screens the lock screen gets a second wallpaper if there is one.
                 lock = try {
-                    pickWallpaper(context, imageSources, screenW, screenH, isStopped)
+                    pickWallpaper(context, imageSources, home?.keys?.toSet().orEmpty(), screenW, screenH, isStopped)
                 } catch (e: IOException) {
                     if (home == null) throw e
                     WorkerLogger.w(context, "Wallify", "No second wallpaper (${e.message}), using the home one for both")
@@ -415,6 +415,7 @@ object WallpaperUtils {
             if (applied.isEmpty()) return ChangeResult.FAILED
             // Straight away: a run repeated after this point must see the change.
             updateLastChangeTime(context)
+            ShownWallpapers.record(context, applied.flatMap { it.keys })
 
             for (picked in applied) {
                 trackWallpaperChange(context, picked.path)
@@ -447,24 +448,25 @@ object WallpaperUtils {
         }
     }
 
-    private class PickedWallpaper(val path: String, val bitmap: Bitmap)
+    private class PickedWallpaper(val path: String, val bitmap: Bitmap, val keys: List<String>)
 
-    /** Picks a wallpaper from [imageSources] and crops it to the screen. */
+    /** Picks a wallpaper from [imageSources], other than [excludeKeys], and crops it to the screen. */
     private fun pickWallpaper(
         context: Context,
         imageSources: MutableList<String>,
+        excludeKeys: Set<String>,
         screenW: Int,
         screenH: Int,
         isStopped: () -> Boolean,
     ): PickedWallpaper? {
-        val picked = getOrFetchNonFaceImage(context, imageSources, isStopped) ?: return null
+        val picked = getOrFetchNonFaceImage(context, imageSources, excludeKeys, isStopped) ?: return null
         WorkerLogger.i(context, "Wallify", "Selected: ${picked.path}")
         changeStatus = "Cropping wallpaper…"
         focusLog(context, "Target screen ${screenW}x$screenH, source image ${picked.bitmap.width}x${picked.bitmap.height}")
         val cropped = detectAndCropMainObject(context, picked.bitmap, screenW, screenH)
         if (cropped !== picked.bitmap) picked.bitmap.recycle()
         focusLog(context, "Final wallpaper bitmap ${cropped.width}x${cropped.height}")
-        return PickedWallpaper(picked.path, cropped)
+        return PickedWallpaper(picked.path, cropped, picked.keys)
     }
 
     private fun noWallpaperFound(context: Context, isStopped: () -> Boolean, screen: String): ChangeResult {
@@ -729,105 +731,92 @@ object WallpaperUtils {
         }
     }
 
-    private fun loadUsedFolderPaths(context: Context): Set<String> {
+    /** A pool entry seen two ways: the file or URL to load, and its keys in [ShownWallpapers]. */
+    private class Candidate(val path: String, val keys: List<String>, val personal: Boolean)
+
+    /**
+     * Folder images and favorites are "personal": there are only so many, so they
+     * are rotated instead of being shown once.
+     */
+    private fun describeCandidates(context: Context, paths: List<String>): List<Candidate> {
         val prefs = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
-        val raw = prefs.getString("usedFolderPaths", null) ?: return emptySet()
-        return try {
-            JSONArray(raw).let { arr ->
-                (0 until arr.length()).map { arr.getString(it) }.toSet()
+        val pool = parsePoolEntries(prefs.getString("flutter.imageUrls", "[]") ?: "[]")
+        val byUrl = pool.associateBy { it.optString("url") }
+        val byCacheName = pool
+            .filter { it.optString("id").isNotEmpty() }
+            .associateBy { cacheFileName(it.optString("id")) }
+        val folders = getConfiguredFolderPaths(context).map { if (it.endsWith("/")) it else "$it/" }
+        val favorites = ShownWallpapers.favoriteKeys(context)
+
+        val seen = mutableSetOf<String>()
+        return paths.mapNotNull { path ->
+            val inFolder = !isRemote(path) && folders.any { path.startsWith(it) }
+            val keys = when {
+                isRemote(path) -> listOf(ShownWallpapers.keyFor(path, byUrl[path]?.optString("id")))
+                inFolder -> listOf(ShownWallpapers.keyFor(path))
+                // A cached copy, named after the id of the wallpaper it was downloaded from.
+                else -> listOfNotNull(
+                    byCacheName[File(path).nameWithoutExtension]?.let {
+                        ShownWallpapers.keyFor(it.optString("url"), it.optString("id"))
+                    },
+                    ShownWallpapers.cacheKeyFor(path),
+                )
             }
-        } catch (_: Exception) {
-            emptySet()
+            // The same wallpaper as a cached file and as a URL is one candidate.
+            if (keys.any { it in seen }) return@mapNotNull null
+            seen.addAll(keys)
+            Candidate(path, keys, inFolder || keys.any { it in favorites })
         }
     }
 
-    private fun addUsedFolderPath(context: Context, path: String) {
-        val prefs = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
-        val used = loadUsedFolderPaths(context).toMutableSet()
-        used.add(path)
-        prefs.edit().putString("usedFolderPaths", JSONArray(used.toList()).toString()).apply()
-    }
+    /** Personal wallpapers this many changes back or newer are never picked while others remain. */
+    private const val PERSONAL_RECENT_GUARD = 2
 
-    private fun clearUsedFolderPaths(context: Context) {
-        context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
-            .edit().remove("usedFolderPaths").apply()
-    }
-
-    private fun loadUsedUrlSet(context: Context): Set<String> {
-        val prefs = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
-        val raw = prefs.getString("usedWallpaperUrls", null) ?: return emptySet()
-        return try {
-            JSONArray(raw).let { arr ->
-                (0 until arr.length()).map { arr.getString(it) }.toSet()
+    /**
+     * The candidates to try, in a random order: internet wallpapers never shown,
+     * and personal ones never shown or, once they all have been, the half shown
+     * longest ago.
+     */
+    private fun freshCandidates(candidates: List<Candidate>, ledger: ShownWallpapers.Ledger): List<Candidate> {
+        val internet = candidates.filter { !it.personal && !ledger.wasShown(it.keys) }
+        val (personalNew, personalShown) = candidates.filter { it.personal }.partition { !ledger.wasShown(it.keys) }
+        val personal = personalNew.ifEmpty {
+            val notRecent = personalShown.filter {
+                (ledger.lastShown(it.keys) ?: -1) < ledger.size - PERSONAL_RECENT_GUARD
             }
-        } catch (_: Exception) {
-            emptySet()
+            notRecent.sortedBy { ledger.lastShown(it.keys) ?: -1 }.take((notRecent.size + 1) / 2)
         }
+        return (internet + personal).shuffled()
     }
 
-    private fun addUsedUrl(context: Context, url: String) {
+    private fun wantsInternet(context: Context): Boolean {
         val prefs = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
-        val used = loadUsedUrlSet(context).toMutableSet()
-        used.add(url)
-        prefs.edit().putString("usedWallpaperUrls", JSONArray(used.toList()).toString()).apply()
-    }
-
-    private fun clearUsedUrls(context: Context) {
-        context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
-            .edit().remove("usedWallpaperUrls").apply()
+        val sources = (prefs.getString("flutter.wallpaperSource", "toppicks") ?: "toppicks")
+            .split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        return sources.isEmpty() || "internet" in sources || "toppicks" in sources
     }
 
     /**
-     * The first usable candidate, decoded. Unusable ones are removed from [paths]
-     * and added to [rejected]; broken images and faces are also dropped from the
-     * pool, while network failures leave it alone and, after a few in a row,
-     * throw IOException.
+     * The first candidate in [ordered] that loads and fits, decoded. Unusable ones
+     * are added to [rejected]; broken images and faces also leave the pool (and,
+     * from the internet, count as shown so they aren't downloaded again), while
+     * network failures leave it alone and, after a few in a row, throw IOException.
      */
     private fun getNonFaceImage(
         context: Context,
-        paths: MutableList<String>,
+        ordered: List<Candidate>,
         rejected: MutableSet<String>,
         isStopped: () -> Boolean,
     ): PickedWallpaper? {
         val prefs = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
         val requiresNoFaces = prefs.getBoolean("flutter.constraint_no_faces", true)
-        Log.d("Wallify", "getNonFaceImage: requiresNoFaces=$requiresNoFaces, poolSize=${paths.size}")
-
-        val usedFolderPaths = loadUsedFolderPaths(context)
-        val usedUrls = loadUsedUrlSet(context)
-
-        fun isAlreadyUsed(path: String): Boolean {
-            return if (isFolderImagePath(context, path)) {
-                usedFolderPaths.contains(path)
-            } else {
-                usedUrls.contains(path)
-            }
-        }
-
-        val seen = mutableSetOf<String>()
-        val duplicates = mutableListOf<String>()
-        for (entry in paths) {
-            if (!seen.add(entry)) duplicates.add(entry)
-        }
-        if (duplicates.isNotEmpty()) {
-            Log.w("Wallify", "POOL CONTAINS DUPLICATES (${duplicates.size}): ${duplicates.take(10)}")
-        }
-        Log.d("Wallify", "First 10 pool candidates: ${paths.take(10).joinToString()}")
-        if (usedUrls.isNotEmpty()) {
-            Log.d("Wallify", "Skipping ${usedUrls.size} previously used wallpapers: ${usedUrls.take(10)}")
-        }
+        Log.d("Wallify", "getNonFaceImage: requiresNoFaces=$requiresNoFaces, candidates=${ordered.size}")
 
         var networkFailures = 0
-        val iterator = paths.iterator()
-        while (iterator.hasNext()) {
+        for (candidate in ordered) {
             if (isStopped()) return null
-            val path = iterator.next()
-
-            if (isAlreadyUsed(path)) {
-                Log.d("Wallify", "Skipping already-used wallpaper: $path")
-                iterator.remove()
-                continue
-            }
+            val path = candidate.path
+            if (path in rejected) continue
 
             if (isRemote(path)) changeStatus = "Downloading wallpaper…"
             val bitmap = try {
@@ -835,100 +824,132 @@ object WallpaperUtils {
             } catch (e: IOException) {
                 // Offline or a server hiccup says nothing about the wallpaper: keep it.
                 WorkerLogger.w(context, "Wallify", "Download failed (${e.message}): $path")
-                iterator.remove()
                 rejected.add(path)
                 if (++networkFailures >= MAX_NETWORK_FAILURES) throw e
                 continue
             }
             networkFailures = 0
-            if (bitmap == null) {
-                Log.w("Wallify", "Skipping invalid image: $path")
-                iterator.remove()
+
+            val unusable = when {
+                bitmap == null -> "invalid image"
+                requiresNoFaces && imageHasFace(context, bitmap) -> "face"
+                else -> null
+            }
+            if (unusable != null) {
+                Log.d("Wallify", "Skipping $unusable: $path")
+                bitmap?.recycle()
                 rejected.add(path)
                 forgetCandidate(context, path)
+                if (!candidate.personal) ShownWallpapers.record(context, candidate.keys)
                 continue
             }
 
-            if (requiresNoFaces && imageHasFace(context, bitmap)) {
-                Log.d("Wallify", "Discarded face image: $path")
-                bitmap.recycle()
-                iterator.remove()
-                rejected.add(path)
-                forgetCandidate(context, path)
-                continue
-            }
-
-            Log.d("Wallify", "Selected wallpaper: $path")
-            if (isFolderImagePath(context, path)) addUsedFolderPath(context, path)
-            else addUsedUrl(context, path)
-            return PickedWallpaper(path, bitmap)
+            Log.d("Wallify", "Selected wallpaper: $path (${candidate.keys.first()})")
+            return PickedWallpaper(path, bitmap!!, candidate.keys)
         }
-
         return null
     }
 
+    /**
+     * A wallpaper that was never shown: from the pool, else freshly fetched. Only
+     * when there is none anywhere, the one shown longest ago, so the screen still
+     * changes. Never one with a key in [excludeKeys].
+     */
     private fun getOrFetchNonFaceImage(
         context: Context,
         imageSources: MutableList<String>,
+        excludeKeys: Set<String>,
         isStopped: () -> Boolean,
-        maxFetchRetries: Int = 2
     ): PickedWallpaper? {
-        var retriesLeft = maxFetchRetries
-        var rotationRestarted = false
         val rejected = mutableSetOf<String>()
-        imageSources.shuffle()
-        val candidates = imageSources.toList()
+        var fetched = false
         while (true) {
-            val picked = getNonFaceImage(context, imageSources, rejected, isStopped)
-            if (picked != null || isStopped()) {
-                return picked
+            val ledger = ShownWallpapers.load(context)
+            val candidates = describeCandidates(context, imageSources.filterNot { it in rejected })
+                .filter { c -> c.keys.none { it in excludeKeys } }
+            val fresh = freshCandidates(candidates, ledger)
+            WorkerLogger.i(
+                context, "Wallify",
+                "${fresh.size} of ${candidates.size} candidates not shown recently (${ledger.size} shown so far)",
+            )
+            val picked = getNonFaceImage(context, fresh, rejected, isStopped)
+            if (picked != null || isStopped()) return picked
+
+            if (!fetched && wantsInternet(context)) {
+                fetched = true
+                WorkerLogger.i(context, "Wallify", "No new wallpapers in the pool, fetching more")
+                val more = fetchFreshWallpapers(context)
+                if (more.isNotEmpty()) {
+                    imageSources.addAll(more)
+                    continue
+                }
             }
 
-            // Everything left was shown already this cycle: start the rotation over
-            // with the same candidates, folder images included.
-            if (!rotationRestarted && (loadUsedFolderPaths(context).isNotEmpty() || loadUsedUrlSet(context).isNotEmpty())) {
-                WorkerLogger.i(context, "Wallify", "All candidates used this cycle, starting the rotation again")
-                clearUsedFolderPaths(context)
-                clearUsedUrls(context)
-                rotationRestarted = true
-                imageSources.clear()
-                imageSources.addAll(candidates.filterNot { it in rejected }.shuffled())
-                continue
-            }
-
-            val prefs = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
-            val wallpaperSource = prefs.getString("flutter.wallpaperSource", "toppicks") ?: "toppicks"
-            val sources = wallpaperSource.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
-            if (sources.size == 1 && sources.contains("folder")) {
-                WorkerLogger.w(context, "Wallify", "No folder images available")
-                return null
-            }
-
-            if (retriesLeft <= 0) {
-                WorkerLogger.w(context, "Wallify", "No suitable wallpaper found (retriesLeft=$retriesLeft)")
-                Log.w("Wallify", "No suitable wallpaper found (retriesLeft=$retriesLeft)")
-                return null
-            }
-
-            retriesLeft--
-            WorkerLogger.i(context, "Wallify", "Candidate wallpaper pool exhausted. Fetching fresh wallpapers from APIs...")
-            Log.i("Wallify", "Candidate wallpaper pool exhausted. Fetching fresh wallpapers from APIs...")
-
-            changeStatus = "Finding wallpapers…"
-            val freshUrls = fetchImagesFromAllSources(context)
-            if (freshUrls.isEmpty()) {
-                WorkerLogger.e(context, "Wallify", "Could not fetch any new wallpapers from APIs.")
-                Log.e("Wallify", "Could not fetch any new wallpapers from APIs.")
-                return null
-            }
-
-            imageSources.addAll(freshUrls)
-            imageSources.shuffle()
+            WorkerLogger.w(context, "Wallify", "Every available wallpaper was shown before, reusing the one shown longest ago")
+            val oldestFirst = candidates
+                .filterNot { it.path in rejected }
+                .sortedBy { ledger.lastShown(it.keys) ?: -1 }
+            return getNonFaceImage(context, oldestFirst, rejected, isStopped)
         }
     }
 
-    private fun fetchImagesFromAllSources(context: Context): List<String> {
-        val urls = mutableListOf<String>()
+    /** Fetch pages tried in one run before giving up on finding new wallpapers. */
+    private const val MAX_FETCH_PAGES = 5
+    private const val FETCH_PAGE_KEY = "flutter.fetchPageCursor"
+    private const val MAX_POOL_SIZE = 300
+
+    /**
+     * Wallpapers never shown, fetched from the APIs and added to the pool.
+     * Toplists barely change between fetches, so this goes a page deeper when a
+     * page holds nothing new, and remembers how deep it got for next time.
+     */
+    private fun fetchFreshWallpapers(context: Context): List<String> {
+        val prefs = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+        val ledger = ShownWallpapers.load(context)
+        var page = ((prefs.all[FETCH_PAGE_KEY] as? Number)?.toInt() ?: 1).coerceAtLeast(1)
+        repeat(MAX_FETCH_PAGES) {
+            changeStatus = "Finding wallpapers…"
+            val fetched = fetchImagesFromAllSources(context, page)
+            if (fetched.isEmpty()) {
+                // Past the last page (or offline): go back to the first.
+                if (page == 1) return emptyList()
+                page = 1
+                return@repeat
+            }
+            val fresh = fetched.filterNot { ledger.wasShown(listOf(ShownWallpapers.keyFor(it.url, it.id))) }
+            WorkerLogger.i(context, "Wallify", "Fetch page $page: ${fresh.size} of ${fetched.size} never shown")
+            page++
+            if (fresh.isNotEmpty()) {
+                prefs.edit().putLong(FETCH_PAGE_KEY, page.toLong()).apply()
+                addToPool(prefs, fresh)
+                return fresh.map { it.url }
+            }
+        }
+        prefs.edit().putLong(FETCH_PAGE_KEY, page.toLong()).apply()
+        return emptyList()
+    }
+
+    /** Puts [fresh] at the front of the pool, keeping what is already there. */
+    private fun addToPool(prefs: android.content.SharedPreferences, fresh: List<FetchedWallpaper>) {
+        val merged = JSONArray()
+        val urls = mutableSetOf<String>()
+        for (w in fresh) {
+            if (!urls.add(w.url)) continue
+            merged.put(JSONObject().put("url", w.url).apply { if (w.id != null) put("id", w.id) })
+        }
+        for (entry in parsePoolEntries(prefs.getString("flutter.imageUrls", "[]") ?: "[]")) {
+            if (merged.length() >= MAX_POOL_SIZE) break
+            if (urls.add(entry.optString("url"))) merged.put(entry)
+        }
+        prefs.edit().putString("flutter.imageUrls", merged.toString()).commit()
+        Log.d("Wallify", "Pool: ${fresh.size} new, ${merged.length()} in all")
+    }
+
+    private class FetchedWallpaper(val url: String, val id: String? = null)
+
+    /** One [page] of every selected source. Saves nothing: see [fetchFreshWallpapers]. */
+    private fun fetchImagesFromAllSources(context: Context, page: Int): List<FetchedWallpaper> {
+        val urls = mutableListOf<FetchedWallpaper>()
         try {
             val prefs = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
             val selectedSources = (prefs.getString("flutter.wallpaperSource", "toppicks") ?: "toppicks")
@@ -937,15 +958,7 @@ object WallpaperUtils {
             val wantTopPicks = "toppicks" in selectedSources
             val wantTags = "internet" in selectedSources || !wantTopPicks
 
-            // A random page adds variety between runs; page 1 is the fallback
-            // when that page is empty.
-            val page = (1..3).random()
-            fun <T> withPageFallback(fetch: (Int) -> List<T>): List<T> {
-                val first = fetch(page)
-                return if (first.isEmpty() && page != 1) fetch(1) else first
-            }
-
-            if (wantTopPicks) urls.addAll(fetchTopPicks(context, prefs, ::withPageFallback))
+            if (wantTopPicks) urls.addAll(fetchTopPicks(context, prefs, page))
 
             if (wantTags) {
             val tagsJson = prefs.getString("flutter.tags", null)
@@ -970,45 +983,27 @@ object WallpaperUtils {
             // Always pull the best-rated wallpapers.
             val q = java.net.URLEncoder.encode(tag, "UTF-8")
 
-            var wallhaven = withPageFallback { p ->
-                fetchFromWallhaven("https://wallhaven.cc/api/v1/search?q=$q&categories=100&purity=100&ratios=portrait&sorting=toplist&topRange=1M&order=desc&page=$p")
-            }
+            var wallhaven = fetchFromWallhaven("https://wallhaven.cc/api/v1/search?q=$q&categories=100&purity=100&ratios=portrait&sorting=toplist&topRange=1M&order=desc&page=$page")
             if (wallhaven.isEmpty()) {
                 // Niche tags may have nothing in the last month's toplist.
-                wallhaven = fetchFromWallhaven("https://wallhaven.cc/api/v1/search?q=$q&categories=100&purity=100&ratios=portrait&sorting=toplist&topRange=1y&order=desc")
+                wallhaven = fetchFromWallhaven("https://wallhaven.cc/api/v1/search?q=$q&categories=100&purity=100&ratios=portrait&sorting=toplist&topRange=1y&order=desc&page=$page")
             }
             WorkerLogger.i(context, "Wallify", "Wallhaven toplist: ${wallhaven.size} wallpapers")
             urls.addAll(wallhaven)
 
-            val unsplash = withPageFallback { p ->
-                fetchFromUnsplash(context, "https://api.unsplash.com/search/photos?query=$q&orientation=portrait&content_filter=high&order_by=relevant&per_page=30&page=$p")
-            }
+            val unsplash = fetchFromUnsplash(context, "https://api.unsplash.com/search/photos?query=$q&orientation=portrait&content_filter=high&order_by=relevant&per_page=30&page=$page")
             WorkerLogger.i(context, "Wallify", "Unsplash: ${unsplash.size} wallpapers")
             urls.addAll(unsplash)
 
             val pixabayApiKey = prefs.getString("flutter.pixabay_api_key", null)
             if (!pixabayApiKey.isNullOrEmpty()) {
-                val pixabay = withPageFallback { p ->
-                    fetchFromPixabay("https://pixabay.com/api/?key=$pixabayApiKey&q=$q&image_type=photo&orientation=vertical&safesearch=true&order=popular&per_page=30&page=$p")
-                }
+                val pixabay = fetchFromPixabay("https://pixabay.com/api/?key=$pixabayApiKey&q=$q&image_type=photo&orientation=vertical&safesearch=true&order=popular&per_page=30&page=$page")
                 WorkerLogger.i(context, "Wallify", "Pixabay popular: ${pixabay.size} wallpapers")
                 urls.addAll(pixabay)
             }
             }
 
-            if (urls.isEmpty()) {
-                Log.w("Wallify", "No wallpapers found from any source")
-            } else {
-                val jsonArray = JSONArray()
-                urls.forEach { url ->
-                    val obj = org.json.JSONObject()
-                    obj.put("url", url)
-                    jsonArray.put(obj)
-                }
-                prefs.edit().putString("flutter.imageUrls", jsonArray.toString()).apply()
-                Log.d("Wallify", "Saved ${urls.size} image URLs to SharedPreferences")
-                Log.d("Wallify", "Fetched URLs (${urls.size}): ${urls.take(30).joinToString()}")
-            }
+            if (urls.isEmpty()) Log.w("Wallify", "No wallpapers found from any source (page $page)")
         } catch (e: Exception) {
             Log.e("Wallify", "Error fetching images: ${e.message}", e)
         }
@@ -1024,39 +1019,35 @@ object WallpaperUtils {
     private fun fetchTopPicks(
         context: Context,
         prefs: android.content.SharedPreferences,
-        withPageFallback: ((Int) -> List<String>) -> List<String>,
-    ): List<String> {
+        page: Int,
+    ): List<FetchedWallpaper> {
         val range = when (val r = prefs.getString("flutter.topPicksRange", "1w")) {
             "1d", "1w", "1M", "1y" -> r
             else -> "1w"
         }
-        val wallhaven = withPageFallback { p ->
-            fetchFromWallhaven("https://wallhaven.cc/api/v1/search?purity=100&ratios=portrait&sorting=toplist&topRange=$range&order=desc&page=$p")
-        }
+        val wallhaven = fetchFromWallhaven("https://wallhaven.cc/api/v1/search?purity=100&ratios=portrait&sorting=toplist&topRange=$range&order=desc&page=$page")
         WorkerLogger.i(context, "Wallify", "Top picks ($range) Wallhaven: ${wallhaven.size}")
 
-        val unsplash = withPageFallback { p ->
-            fetchFromUnsplash(context, "https://api.unsplash.com/photos?order_by=popular&per_page=30&page=$p")
-        }
+        val unsplash = fetchFromUnsplash(context, "https://api.unsplash.com/photos?order_by=popular&per_page=30&page=$page")
         WorkerLogger.i(context, "Wallify", "Top picks Unsplash: ${unsplash.size}")
 
         val pixabayApiKey = prefs.getString("flutter.pixabay_api_key", null)
-        val pixabay = if (pixabayApiKey.isNullOrEmpty()) emptyList() else withPageFallback { p ->
-            fetchFromPixabay("https://pixabay.com/api/?key=$pixabayApiKey&image_type=photo&orientation=vertical&safesearch=true&editors_choice=true&order=popular&per_page=30&page=$p")
-        }
+        val pixabay = if (pixabayApiKey.isNullOrEmpty()) emptyList() else
+            fetchFromPixabay("https://pixabay.com/api/?key=$pixabayApiKey&image_type=photo&orientation=vertical&safesearch=true&editors_choice=true&order=popular&per_page=30&page=$page")
         WorkerLogger.i(context, "Wallify", "Top picks Pixabay: ${pixabay.size}")
 
         // Alternate sources so no single one dominates the pool.
-        val merged = mutableListOf<String>()
+        val merged = mutableListOf<FetchedWallpaper>()
+        val urls = mutableSetOf<String>()
         val lists = listOf(wallhaven, unsplash, pixabay)
         for (i in 0 until (lists.maxOfOrNull { it.size } ?: 0)) {
-            lists.forEach { list -> list.getOrNull(i)?.let { if (it !in merged) merged.add(it) } }
+            lists.forEach { list -> list.getOrNull(i)?.let { if (urls.add(it.url)) merged.add(it) } }
         }
         return merged
     }
 
-    private fun fetchFromWallhaven(apiUrl: String): List<String> {
-        val urls = mutableListOf<String>()
+    private fun fetchFromWallhaven(apiUrl: String): List<FetchedWallpaper> {
+        val urls = mutableListOf<FetchedWallpaper>()
         try {
             val connection = URL(apiUrl).openConnection() as HttpURLConnection
             connection.connectTimeout = 15000
@@ -1065,7 +1056,7 @@ object WallpaperUtils {
             val data = org.json.JSONObject(response).getJSONArray("data")
             for (i in 0 until data.length()) {
                 val item = data.getJSONObject(i)
-                urls.add(item.getString("path"))
+                urls.add(FetchedWallpaper(item.getString("path"), item.optString("id").ifEmpty { null }))
             }
             connection.disconnect()
         } catch (e: Exception) {
@@ -1074,8 +1065,8 @@ object WallpaperUtils {
         return urls
     }
 
-    private fun fetchFromUnsplash(context: Context, apiUrl: String): List<String> {
-        val urls = mutableListOf<String>()
+    private fun fetchFromUnsplash(context: Context, apiUrl: String): List<FetchedWallpaper> {
+        val urls = mutableListOf<FetchedWallpaper>()
         try {
             val prefs = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
             val key = prefs.getString("flutter.unsplash_api_key", null)
@@ -1095,7 +1086,7 @@ object WallpaperUtils {
             for (i in 0 until data.length()) {
                 val item = data.getJSONObject(i)
                 val urlsObj = item.getJSONObject("urls")
-                urls.add(urlsObj.getString("regular"))
+                urls.add(FetchedWallpaper(urlsObj.getString("regular"), item.optString("id").ifEmpty { null }))
             }
             connection.disconnect()
         } catch (e: Exception) {
@@ -1104,8 +1095,8 @@ object WallpaperUtils {
         return urls
     }
 
-    private fun fetchFromPixabay(apiUrl: String): List<String> {
-        val urls = mutableListOf<String>()
+    private fun fetchFromPixabay(apiUrl: String): List<FetchedWallpaper> {
+        val urls = mutableListOf<FetchedWallpaper>()
         try {
             val connection = URL(apiUrl).openConnection() as HttpURLConnection
             connection.connectTimeout = 15000
@@ -1114,7 +1105,8 @@ object WallpaperUtils {
             val data = org.json.JSONObject(response).getJSONArray("hits")
             for (i in 0 until data.length()) {
                 val item = data.getJSONObject(i)
-                urls.add(item.getString("largeImageURL"))
+                // The download URL changes every request; the id is what stays the same.
+                urls.add(FetchedWallpaper(item.getString("largeImageURL"), item.optString("id").ifEmpty { null }))
             }
             connection.disconnect()
         } catch (e: Exception) {

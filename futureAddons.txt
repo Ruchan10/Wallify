@@ -1,2 +1,4 @@
+- previous set wallpaper repeats quite frequently, make it so previously set wallpaper pretty much never appear in the future - test
 
 - add more sources
+- Update dependencies and flutter version in .yml

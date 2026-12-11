@@ -1,19 +1,28 @@
 import 'dart:async';
 
+import 'dart:math';
+
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:wallify/core/shown_wallpapers.dart';
 import 'package:wallify/core/user_shared_prefs.dart';
 import 'package:wallify/functions/wallpaper_cache_manager.dart';
 import 'package:wallify/model/wallpaper_model.dart';
 import 'package:wallify/services/wallpaper_api_service.dart';
 
 class WallpaperManager {
-  static Future<List<Wallpaper>> fetchImagesFromAllSources({List<String>? sources}) async {
+  /// Favorites and one [page] of the internet sources in [sources].
+  static Future<List<Wallpaper>> fetchImagesFromAllSources({
+    List<String>? sources,
+    int page = 1,
+    bool includeFavorites = true,
+  }) async {
     final selected = sources ?? ["internet", "favorites"];
     final urls = <Wallpaper>[];
     final seen = <String>{};
 
     try {
-      if (selected.contains("favorites")) {
+      if (includeFavorites && selected.contains("favorites")) {
         for (final w in await UserSharedPrefs.getFavWallpapers()) {
           if (seen.add(w.url)) urls.add(w);
         }
@@ -26,7 +35,7 @@ class WallpaperManager {
           sources: internetSources,
           optionsFor: (source) => FetchOptions(
             query: tag,
-            page: 1,
+            page: page,
             perPage: 15,
             // Auto-change always uses the best-rated wallpapers, regardless
             // of the sort picked in Discover.
@@ -42,7 +51,7 @@ class WallpaperManager {
       }
 
       if (selected.contains("toppicks")) {
-        for (final w in await fetchTopPicks()) {
+        for (final w in await fetchTopPicks(page: page)) {
           if (seen.add(w.url)) urls.add(w);
         }
       }
@@ -54,11 +63,12 @@ class WallpaperManager {
 
   /// Every source's best portrait wallpapers for the saved Top Picks period,
   /// alternating between sources. Ignores tags.
-  static Future<List<Wallpaper>> fetchTopPicks() async {
+  static Future<List<Wallpaper>> fetchTopPicks({int page = 1}) async {
     final range = await UserSharedPrefs.getTopPicksRange();
     final results = await WallpaperApiService.fetchEach(
       sources: WallpaperApiService.searchableSources,
       optionsFor: (source) => FetchOptions(
+        page: page,
         perPage: 15,
         sorting: "toplist",
         range: range,
@@ -98,8 +108,19 @@ class WallpaperManager {
     _refreshTimer = Timer(delay, () => refreshPool());
   }
 
+  /// Never-shown wallpapers a refresh tries to gather.
+  static const _wantedFresh = 30;
+
+  /// Pages a refresh looks through for them.
+  static const _maxPages = 4;
+
+  /// How deep the toplists have been used up; shared with the worker.
+  static const _fetchPageKey = "fetchPageCursor";
+
   /// Fetches a new pool now and saves it. Local caching continues in the
-  /// background after this returns.
+  /// background after this returns. Wallpapers already shown are left out:
+  /// toplists barely change, so this reads deeper pages until it finds
+  /// enough new ones, and remembers how deep it got.
   static Future<void> refreshPool() async {
     _refreshTimer?.cancel();
     final generation = ++_refreshGeneration;
@@ -110,21 +131,73 @@ class WallpaperManager {
       if (!sources.any(const {"internet", "favorites", "toppicks"}.contains)) {
         return;
       }
-      final fetched = await fetchImagesFromAllSources(sources: sources);
-      // Offline or rate limited: keep the previous pool rather than emptying it.
-      if (stale() || fetched.isEmpty) return;
+      final shown = await ShownWallpapers.load();
+      final urls = <String>{};
+      final favorites = <Wallpaper>[];
+      if (sources.contains("favorites")) {
+        for (final w in await UserSharedPrefs.getFavWallpapers()) {
+          if (urls.add(w.url)) favorites.add(w);
+        }
+      }
 
-      await UserSharedPrefs.saveWallpapers(fetched);
+      final fresh = <Wallpaper>[];
+      if (sources.contains("internet") || sources.contains("toppicks")) {
+        final prefs = await SharedPreferences.getInstance();
+        var page = max(1, prefs.getInt(_fetchPageKey) ?? 1);
+        var foundAny = false;
+        for (var i = 0; i < _maxPages && fresh.length < _wantedFresh; i++) {
+          final fetched = await fetchImagesFromAllSources(
+            sources: sources,
+            page: page,
+            includeFavorites: false,
+          );
+          if (stale()) return;
+          if (fetched.isEmpty) {
+            // Past the last page, or offline: back to the first.
+            if (page == 1) break;
+            page = 1;
+            continue;
+          }
+          foundAny = true;
+          for (final w in fetched) {
+            if (!ShownWallpapers.wasShown(shown, w) && urls.add(w.url)) {
+              fresh.add(w);
+            }
+          }
+          page++;
+        }
+        if (foundAny) await prefs.setInt(_fetchPageKey, page);
+      }
+
+      // Offline, rate limited or nothing new: keep the previous pool rather
+      // than emptying it. The worker looks further itself when it runs out.
+      if (stale() || (fresh.isEmpty && favorites.isEmpty)) return;
+
       // After a settings change, stop offering the worker files cached for the
       // old settings now, not once the new pool has cached. Otherwise keep
-      // them: they still fit, and Internet draws a random tag per refresh, so
-      // the new pool rarely overlaps the cache.
+      // the ones not shown yet, and their pool entries: the worker finds out
+      // which wallpaper a cached file is from the pool.
+      final keep = <Wallpaper>[];
+      if (!_settingsChanged) {
+        final dir = await WallpaperCacheManager.cacheDirPath();
+        final cached = (await WallpaperCacheManager.getCachedPaths()).toSet();
+        for (final w in await UserSharedPrefs.getImageUrls()) {
+          if (cached.contains(WallpaperCacheManager.pathFor(dir, w)) &&
+              !ShownWallpapers.wasShown(shown, w) &&
+              urls.add(w.url)) {
+            keep.add(w);
+          }
+        }
+      }
+      final pool = [...favorites, ...fresh, ...keep];
+
+      await UserSharedPrefs.saveWallpapers(pool);
       if (_settingsChanged) {
         _settingsChanged = false;
-        await WallpaperCacheManager.retainOnly(fetched);
+        await WallpaperCacheManager.retainOnly(pool);
       }
       unawaited(
-        WallpaperCacheManager.cacheWallpapers(fetched, isCancelled: stale),
+        WallpaperCacheManager.cacheWallpapers(pool, isCancelled: stale),
       );
     } catch (e) {
       debugPrint("Wallpaper pool refresh failed: $e");

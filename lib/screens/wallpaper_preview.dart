@@ -13,6 +13,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:wallify/core/performance_config.dart';
 import 'package:wallify/core/snackbar.dart';
+import 'package:wallify/core/shown_wallpapers.dart';
 import 'package:wallify/core/user_shared_prefs.dart';
 import 'package:wallify/core/widget_helper.dart';
 import 'package:wallify/functions/wallpaper_cache_manager.dart';
@@ -432,6 +433,7 @@ class _WallpaperPreviewPageState extends ConsumerState<WallpaperPreviewPage>
       );
 
       await UserSharedPrefs.saveWallpaperHistory(_currentWallpaper);
+      await ShownWallpapers.record(_currentWallpaper);
 
       try {
         const channel = MethodChannel('wallpaper_channel');
