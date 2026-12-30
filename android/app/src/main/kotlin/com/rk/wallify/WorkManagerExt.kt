@@ -71,11 +71,13 @@ object WorkManagerExt {
             policy,
             request
         )
+        PlugInTrigger.update(context)
         WorkerLogger.i(context, "WorkManager", "Periodic auto wallpaper scheduled (interval=${intervalMinutes}m, policy=$policy)")
     }
 
     fun cancelAutoChange(context: Context) {
         WorkManager.getInstance(context).cancelUniqueWork(WallpaperBackgroundWorker.WORK_NAME)
+        PlugInTrigger.cancel(context)
         WorkerLogger.i(context, "WorkManager", "Cancelled periodic auto wallpaper work")
     }
 

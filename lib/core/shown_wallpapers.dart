@@ -14,6 +14,12 @@ class ShownWallpapers {
 
   static final _wallhavenId = RegExp(r'wallhaven-([A-Za-z0-9]+)\.');
   static final _pexelsId = RegExp(r'^/photos/(\d+)/');
+  /// The file name, whichever size the url is for.
+  static final _commonsName =
+      RegExp(r'^/wikipedia/commons/(?:thumb/)?\w/\w\w/([^/]+)');
+
+  /// Bing keeps the image name in the query: /th?id=OHR.Name_EN-US123_UHD.jpg
+  static final _bingName = RegExp(r'[?&]id=OHR\.([^_&]+)_');
   static final _picsumId = RegExp(r'^/id/([^/]+)/');
   static final _pixabayCdnId = RegExp(r'-(\d+)_\d+\.\w+$');
 
@@ -54,6 +60,11 @@ class ShownWallpapers {
           "$host$path";
     }
     if (host.endsWith("pexels.com")) return match(_pexelsId, "pexels") ?? "$host$path";
+    if (host.endsWith("wikimedia.org")) return match(_commonsName, "commons") ?? "$host$path";
+    if (host.endsWith("bing.com")) {
+      final name = _bingName.firstMatch(rest)?[1];
+      return name != null ? "bing:$name" : rest;
+    }
     if (host.endsWith("picsum.photos")) return match(_picsumId, "picsum") ?? "$host$path";
     return "$host$path";
   }

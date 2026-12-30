@@ -56,6 +56,13 @@ class Wallpaper {
           ...uri.queryParameters,
           'w': '$_thumbWidth',
         }).toString();
+      case 'thumb.wikimedia.org':
+      case 'upload.wikimedia.org':
+        // .../thumb/a/ab/Name.jpg/1920px-Name.jpg -> .../960px-Name.jpg. Only
+        // certain widths are allowed. Unresized (small) originals stay as is.
+        return url.replaceFirst(RegExp(r'/\d+px-(?=[^/]+$)'), '/960px-');
+      case 'www.bing.com':
+        return uri.path == '/th' ? '$url&w=$_thumbWidth' : url;
       case 'picsum.photos':
         // /id/10/2500/1667 -> /id/10/800/533
         final m = RegExp(r'^/id/(\w+)/(\d+)/(\d+)').firstMatch(uri.path);

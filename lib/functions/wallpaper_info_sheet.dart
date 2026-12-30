@@ -172,6 +172,8 @@ class WallpaperInfoSheet extends StatelessWidget {
                     _buildInfoChip("📄", info["file_type"].toString().toUpperCase(), colorScheme),
                   if (info["ratio"] != null)
                     _buildInfoChip("📏", info["ratio"], colorScheme),
+                  if (info["license"] != null)
+                    _buildInfoChip("©️", info["license"], colorScheme),
                   if (info["type"] != null)
                     _buildInfoChip("🖼️", info["type"], colorScheme),
                 ],

@@ -1,9 +1,10 @@
 AntiFeatures:
   NonFreeNet:
-    en-US: Wallpapers come from Wallhaven, Unsplash, Pexels and Pixabay. The optional
+    en-US: Wallpapers come from Wallhaven, Unsplash, Pexels, Pixabay, Bing,
+      Wikimedia Commons and Lorem Picsum. The optional
       "AI Magic" feature uses Google Gemini.
 Categories:
-  - Theming
+  - Wallpaper
 License: GPL-3.0-or-later
 AuthorName: Ruchan Kayastha
 SourceCode: https://github.com/Ruchan10/Wallify
@@ -18,11 +19,11 @@ Repo: https://github.com/Ruchan10/Wallify.git
 
 Builds:
   - versionName: 1.6.6
-    versionCode: 10602
+    versionCode: 10606
     commit: 1.6.6
     output: build/app/outputs/flutter-apk/app-release.apk
     srclibs:
-      - flutter@3.47.6
+      - flutter@3.50.3
     rm:
       - desktop
     prebuild:
@@ -41,4 +42,4 @@ AutoUpdateMode: Version
 UpdateCheckMode: Tags
 UpdateCheckData: pubspec.yaml|version:\s.+\+(\d+)|.|version:\s(.+)\+
 CurrentVersion: 1.6.6
-CurrentVersionCode: 10602
+CurrentVersionCode: 10606

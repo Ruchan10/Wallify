@@ -21,7 +21,7 @@ import 'package:wallify/functions/wallpaper_info_sheet.dart';
 import 'package:wallify/model/wallpaper_model.dart';
 import 'package:wallify/core/wallpaper_theme_provider.dart';
 import 'package:wallify/services/ai_service.dart';
-import 'package:wallpaper_manager_flutter/wallpaper_manager_flutter.dart';
+import 'package:wallify/core/wallpaper_location.dart';
 
 class WallpaperPreviewPage extends ConsumerStatefulWidget {
   final List<Wallpaper> wallpapers;
@@ -147,7 +147,7 @@ class _WallpaperPreviewPageState extends ConsumerState<WallpaperPreviewPage>
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () async {
                     Navigator.pop(context);
-                    await _enterCropMode(WallpaperManagerFlutter.homeScreen);
+                    await _enterCropMode(WallpaperLocation.homeScreen);
                   },
                 ),
                 ListTile(
@@ -163,7 +163,7 @@ class _WallpaperPreviewPageState extends ConsumerState<WallpaperPreviewPage>
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () async {
                     Navigator.pop(context);
-                    await _enterCropMode(WallpaperManagerFlutter.lockScreen);
+                    await _enterCropMode(WallpaperLocation.lockScreen);
                   },
                 ),
                 ListTile(
@@ -179,7 +179,7 @@ class _WallpaperPreviewPageState extends ConsumerState<WallpaperPreviewPage>
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () async {
                     Navigator.pop(context);
-                    await _enterCropMode(WallpaperManagerFlutter.bothScreens);
+                    await _enterCropMode(WallpaperLocation.bothScreens);
                   },
                 ),
               ],
@@ -427,9 +427,9 @@ class _WallpaperPreviewPageState extends ConsumerState<WallpaperPreviewPage>
         }
       }
 
-      await WallpaperManagerFlutter().setWallpaper(
-        croppedFile,
-        _selectedLocation!,
+      await const MethodChannel('wallpaper_channel').invokeMethod(
+        'setWallpaper',
+        {'filePath': croppedFile.path, 'location': _selectedLocation!},
       );
 
       await UserSharedPrefs.saveWallpaperHistory(_currentWallpaper);
@@ -524,11 +524,11 @@ class _WallpaperPreviewPageState extends ConsumerState<WallpaperPreviewPage>
   String _getLocationText() {
     if (_selectedLocation == null) return "";
     switch (_selectedLocation!) {
-      case WallpaperManagerFlutter.homeScreen:
+      case WallpaperLocation.homeScreen:
         return "Home Screen";
-      case WallpaperManagerFlutter.lockScreen:
+      case WallpaperLocation.lockScreen:
         return "Lock Screen";
-      case WallpaperManagerFlutter.bothScreens:
+      case WallpaperLocation.bothScreens:
         return "Both Screens";
       default:
         return "Wallpaper";
@@ -619,6 +619,10 @@ class _WallpaperPreviewPageState extends ConsumerState<WallpaperPreviewPage>
       data = await fetchPixabayInfo(wallpaper.id);
     } else if (wallpaper.url.contains("unsplash.com")) {
       data = await fetchUnsplashInfo(wallpaper.id);
+    } else if (wallpaper.id.startsWith("commons_")) {
+      data = await fetchCommonsInfo(wallpaper.id.substring(8));
+    } else if (wallpaper.id.startsWith("bing_")) {
+      data = await fetchBingInfo(wallpaper.id.substring(5));
     }
 
     if (mounted) {
@@ -755,6 +759,89 @@ class _WallpaperPreviewPageState extends ConsumerState<WallpaperPreviewPage>
       }
     } catch (e) {
       debugPrint("Error fetching Unsplash info: $e");
+    }
+    return null;
+  }
+
+  /// Includes the author and license, which most Commons licenses require.
+  Future<Map<String, dynamic>?> fetchCommonsInfo(String pageId) async {
+    try {
+      final res = await http.get(
+        Uri.https("commons.wikimedia.org", "/w/api.php", {
+          "action": "query",
+          "format": "json",
+          "formatversion": "2",
+          "pageids": pageId,
+          "prop": "imageinfo",
+          "iiprop": "url|size|mime|user|timestamp|extmetadata",
+          "iiextmetadatafilter": "Artist|LicenseShortName|ImageDescription",
+          "iiextmetadatalanguage": "en",
+        }),
+        headers: const {"User-Agent": "Wallify-App"},
+      );
+      if (res.statusCode != 200) return null;
+      final info = jsonDecode(res.body)["query"]["pages"][0]["imageinfo"][0];
+      final meta = info["extmetadata"];
+      // These fields are HTML.
+      String? text(String key) {
+        final field = meta is Map ? meta[key] : null;
+        if (field is! Map || field["value"] == null) return null;
+        final raw = field["value"];
+        final plain = "$raw"
+            .replaceAll(RegExp(r'<[^>]*>'), "")
+            .replaceAll("&nbsp;", " ")
+            .replaceAll("&#160;", " ")
+            .replaceAll("&quot;", '"')
+            .replaceAll("&#39;", "'")
+            .replaceAll("&lt;", "<")
+            .replaceAll("&gt;", ">")
+            .replaceAll("&amp;", "&")
+            .trim();
+        return plain.isEmpty ? null : plain;
+      }
+
+      return {
+        "source": "Wikimedia Commons",
+        "uploader": text("Artist") ?? info["user"],
+        "license": text("LicenseShortName"),
+        "resolution": "${info["width"]}x${info["height"]}",
+        "file_size": info["size"],
+        "file_type": info["mime"],
+        "created_at": info["timestamp"],
+        "description": text("ImageDescription"),
+        "url": info["descriptionurl"],
+      };
+    } catch (e) {
+      debugPrint("Error fetching Commons info: $e");
+    }
+    return null;
+  }
+
+  /// Only the last two weeks are available; older images have no info.
+  Future<Map<String, dynamic>?> fetchBingInfo(String name) async {
+    try {
+      for (final idx in [0, 8]) {
+        final res = await http.get(Uri.parse(
+          "https://www.bing.com/HPImageArchive.aspx?format=js&idx=$idx&n=8&mkt=en-US",
+        ));
+        if (res.statusCode != 200) return null;
+        for (final item in jsonDecode(res.body)["images"]) {
+          if (!"${item["urlbase"]}".contains("OHR.${name}_")) continue;
+          // "Place, Country (© Photographer/Agency)"
+          final caption = "${item["copyright"]}";
+          final credit = RegExp(r'\(©\s*(.+)\)$').firstMatch(caption);
+          return {
+            "source": "Bing",
+            "uploader": credit?.group(1) ?? "Bing",
+            "description": credit == null
+                ? caption
+                : caption.substring(0, credit.start).trim(),
+            "url": item["copyrightlink"],
+          };
+        }
+      }
+    } catch (e) {
+      debugPrint("Error fetching Bing info: $e");
     }
     return null;
   }

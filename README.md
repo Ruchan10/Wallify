@@ -10,9 +10,12 @@ desktop wallpaper on a schedule.
 ## Phone
 
 Download the latest APK from [Releases](https://github.com/Ruchan10/Wallify/releases) and install it.
+`Wallify-arm64-v8a.apk` is the smaller download for almost every phone; `Wallify.apk` runs on all of them.
 
-- Wallpapers from Wallhaven, Unsplash, Pexels, Pixabay and Lorem Picsum
-- Automatic changes on a schedule, or when you plug in to charge
+- Wallpapers from Wallhaven, Unsplash, Pexels, Pixabay, Wikimedia Commons, Bing's
+  image of the day and Lorem Picsum
+- Automatic changes on a schedule, and optionally each time you plug in to charge
+- Turn individual sources on or off
 - Lock screen wallpapers, favorites, offline mode and home screen widgets
 - API keys are entered in Settings
 

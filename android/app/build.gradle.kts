@@ -4,7 +4,6 @@ import java.io.FileInputStream
 plugins {
     id("com.android.application")
     id("dev.flutter.flutter-gradle-plugin")
-    kotlin("android")
 }
 
 val keystoreProperties = Properties()
@@ -41,6 +40,21 @@ android {
                 keyAlias = keystoreProperties["keyAlias"] as String?
                 keyPassword = keystoreProperties["keyPassword"] as String?
             }
+        }
+    }
+
+    // `flutter build apk --target-platform android-arm64` leaves out Flutter's own
+    // libraries for other processors; do the same for MediaPipe's.
+    val targetPlatforms = (findProperty("target-platform") as String?)?.split(",").orEmpty()
+    if (targetPlatforms.isNotEmpty()) {
+        val abis = mapOf(
+            "android-arm" to "armeabi-v7a",
+            "android-arm64" to "arm64-v8a",
+            "android-x64" to "x86_64",
+            "android-x86" to "x86",
+        )
+        for ((platform, abi) in abis) {
+            if (platform !in targetPlatforms) packaging.jniLibs.excludes += "lib/$abi/**"
         }
     }
 

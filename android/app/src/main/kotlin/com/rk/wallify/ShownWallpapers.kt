@@ -25,6 +25,11 @@ internal object ShownWallpapers {
 
     private val wallhavenId = Regex("wallhaven-([A-Za-z0-9]+)\\.")
     private val pexelsId = Regex("^/photos/(\\d+)/")
+    /** The file name, whichever size the url is for. */
+    private val commonsName = Regex("^/wikipedia/commons/(?:thumb/)?\\w/\\w\\w/([^/]+)")
+
+    /** Bing keeps the image name in the query: /th?id=OHR.Name_EN-US123_UHD.jpg */
+    private val bingName = Regex("[?&]id=OHR\\.([^_&]+)_")
     private val picsumId = Regex("^/id/([^/]+)/")
     private val pixabayCdnId = Regex("-(\\d+)_\\d+\\.\\w+$")
 
@@ -51,6 +56,10 @@ internal object ShownWallpapers {
                     ?: "$host$path"
             host.endsWith("pexels.com") ->
                 pexelsId.find(path)?.let { "pexels:${it.groupValues[1]}" } ?: "$host$path"
+            host.endsWith("wikimedia.org") ->
+                commonsName.find(path)?.let { "commons:${it.groupValues[1]}" } ?: "$host$path"
+            host.endsWith("bing.com") ->
+                bingName.find(rest)?.let { "bing:${it.groupValues[1]}" } ?: rest
             host.endsWith("picsum.photos") ->
                 picsumId.find(path)?.let { "picsum:${it.groupValues[1]}" } ?: "$host$path"
             else -> "$host$path"

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:url_launcher/url_launcher.dart';
@@ -44,12 +45,38 @@ class UpdateManager {
           json.decode(releasesResponse.body) as Map<String, dynamic>;
       Config.setUpdateAvailable(true);
 
+      final smaller = await _apkForDevice(releasesData, latestVersion);
+      if (smaller != null) versionData[_downloadUrlKey] = smaller;
       _cacheUpdateInfo(versionData, releasesData);
     } catch (e) {
       Config.setUpdateAvailable(false);
     } finally {
       _isChecking = false;
     }
+  }
+
+  /// The release's APK for just this phone's processor, about a third the size
+  /// of the one for all of them; null when there is none.
+  static Future<String?> _apkForDevice(
+    Map<String, dynamic> release,
+    String version,
+  ) async {
+    if (release['tag_name'] != version) return null;
+    final android = await DeviceInfoPlugin().androidInfo;
+    return pickApk(release['assets'], android.supportedAbis);
+  }
+
+  /// The url among release [assets] for the first of [abis] that has one.
+  static String? pickApk(dynamic assets, List<String> abis) {
+    if (assets is! List) return null;
+    for (final abi in abis) {
+      for (final asset in assets) {
+        if (asset is Map && asset['name'] == 'Wallify-$abi.apk') {
+          return asset['browser_download_url']?.toString();
+        }
+      }
+    }
+    return null;
   }
 
   static Future<void> showUpdateDialog(BuildContext context) async {

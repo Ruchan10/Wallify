@@ -17,10 +17,6 @@
 -keep class !io.flutter.embedding.engine.deferredcomponents.**, !io.flutter.embedding.android.FlutterPlayStoreSplitApplication, io.flutter.** { *; }
 -dontwarn io.flutter.**
 
-# Keep wallpaper manager plugin
--keep class com.wallpaper_manager_flutter.** { *; }
--dontwarn com.wallpaper_manager_flutter.**
-
 # Keep Wallify native methods
 -keep class com.rk.wallify.** { *; }
 

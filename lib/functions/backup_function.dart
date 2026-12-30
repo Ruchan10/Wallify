@@ -6,6 +6,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:wallify/core/config.dart';
 import 'package:wallify/core/user_shared_prefs.dart';
+import 'package:wallify/services/wallpaper_api_service.dart';
 
 enum _PrefType { string, integer, boolean, stringList }
 
@@ -65,6 +66,7 @@ class SettingsBackup {
     "wallpaperHistory": _PrefType.string,
     "wallpaperLocation": _PrefType.integer,
     "wallpaperSource": _PrefType.string,
+    "disabledSources": _PrefType.string,
     "folderPath": _PrefType.string,
     "customApis": _PrefType.stringList,
     "recentSearches": _PrefType.stringList,
@@ -78,6 +80,7 @@ class SettingsBackup {
     "scheduleDays": _PrefType.string,
     "scheduleStartHour": _PrefType.integer,
     "scheduleEndHour": _PrefType.integer,
+    "changeOnPlugIn": _PrefType.boolean,
     "constraint_charging": _PrefType.boolean,
     "constraint_battery_not_low": _PrefType.boolean,
     "constraint_storage_not_low": _PrefType.boolean,
@@ -359,6 +362,7 @@ class SettingsBackup {
           "scheduleDays" => _cleanScheduleDays(value),
           "folderPath" => _cleanFolderPaths(value),
           "wallpaperSource" => _cleanSources(value),
+          "disabledSources" => _cleanDisabledSources(value),
           "lastWallpaperChange" => DateTime.tryParse(value) == null ? null : value,
           "topPicksRange" =>
             UserSharedPrefs.topPicksRanges.contains(value) ? value : null,
@@ -433,6 +437,12 @@ class SettingsBackup {
     } catch (_) {}
     // Legacy: a single path.
     return raw.isEmpty ? null : jsonEncode([raw]);
+  }
+
+  static String? _cleanDisabledSources(String raw) {
+    final known = WallpaperApiService.sourceLabels.keys.toSet();
+    final off = raw.split(",").toSet().intersection(known);
+    return off.length == known.length ? null : off.join(",");
   }
 
   static String? _cleanSources(String raw) {

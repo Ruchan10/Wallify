@@ -131,6 +131,30 @@ class MainActivity : FlutterActivity() {
                             result.error("INVALID_URL", "Image URL is required", null)
                         }
                     }
+                    "setWallpaper" -> {
+                        val filePath = call.argument<String>("filePath")
+                        // 1 home, 2 lock, 3 both: the same bits as WallpaperManager's flags.
+                        val location = call.argument<Int>("location")
+                        if (filePath == null || location == null || location !in 1..3) {
+                            result.error("INVALID_ARGUMENT", "File path and location are required", null)
+                        } else {
+                            lifecycleScope.launch(Dispatchers.IO) {
+                                val error = try {
+                                    File(filePath).inputStream().use {
+                                        WallpaperManager.getInstance(applicationContext).setStream(it, null, false, location)
+                                    }
+                                    null
+                                } catch (e: Exception) {
+                                    Log.e("Wallify", "Setting wallpaper failed", e)
+                                    e
+                                }
+                                withContext(Dispatchers.Main) {
+                                    if (error == null) result.success(true)
+                                    else result.error("SET_WALLPAPER_FAILED", error.message, null)
+                                }
+                            }
+                        }
+                    }
                     "setDualWallpapers" -> {
                         val homeFilePath: String? = call.argument<String>("homeFilePath")
                         val lockFilePath: String? = call.argument<String>("lockFilePath")

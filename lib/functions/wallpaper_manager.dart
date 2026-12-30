@@ -30,7 +30,7 @@ class WallpaperManager {
 
       if (selected.contains("internet")) {
         final tag = await UserSharedPrefs.getRandomTag();
-        final internetSources = ["wallhaven", "unsplash", "pixabay"];
+        final internetSources = WallpaperApiService.searchableSources;
         final results = await WallpaperApiService.fetchAll(
           sources: internetSources,
           optionsFor: (source) => FetchOptions(
@@ -66,9 +66,11 @@ class WallpaperManager {
   static Future<List<Wallpaper>> fetchTopPicks({int page = 1}) async {
     final range = await UserSharedPrefs.getTopPicksRange();
     final results = await WallpaperApiService.fetchEach(
-      sources: WallpaperApiService.searchableSources,
+      sources: WallpaperApiService.curatedSources,
       optionsFor: (source) => FetchOptions(
-        page: page,
+        // Bing has only two pages: cycle through them however deep the
+        // others are.
+        page: source == "bing" ? (page - 1) % 2 + 1 : page,
         perPage: 15,
         sorting: "toplist",
         range: range,
@@ -77,6 +79,16 @@ class WallpaperManager {
         bestOf: true,
       ),
     );
+    // An empty page is what sends the caller back to page 1, so don't let Bing
+    // hide that the others have run out.
+    // With no other source on, it runs out after its own two pages.
+    final onlyBing = results.length == 1 && results.containsKey("bing");
+    if (onlyBing
+        ? page > 2
+        : results.entries.every(
+            (e) => e.key == "bing" || (e.value ?? []).isEmpty)) {
+      return [];
+    }
     // Unsplash's popular and Pexels' curated feeds can't be limited to
     // portrait, so drop the landscape images here.
     bool portrait(Wallpaper w) => (w.aspectRatio ?? 0) <= 1;

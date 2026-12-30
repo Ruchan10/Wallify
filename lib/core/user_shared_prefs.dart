@@ -425,6 +425,24 @@ class UserSharedPrefs {
     await prefs.setString(_wallpaperSourceKey, sources.join(","));
   }
 
+  /// ---- IMAGE SOURCES SWITCHED OFF ----
+  /// Comma-separated so the native worker can read it. Storing the ones that
+  /// are off means sources added in an update start out on.
+  static const _disabledSourcesKey = "disabledSources";
+
+  static Future<Set<String>> getDisabledSources() async {
+    final prefs = await SharedPreferences.getInstance();
+    return (prefs.getString(_disabledSourcesKey) ?? "")
+        .split(",")
+        .where((s) => s.isNotEmpty)
+        .toSet();
+  }
+
+  static Future<void> saveDisabledSources(Set<String> sources) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_disabledSourcesKey, sources.join(","));
+  }
+
   /// Legacy single-source accessor – returns the first source.
   static Future<String> getWallpaperSource() async {
     final sources = await getWallpaperSources();

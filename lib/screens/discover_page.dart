@@ -291,7 +291,7 @@ class _DiscoverPageState extends ConsumerState<DiscoverPage> {
 
   Future<List<Wallpaper>> _fetchBrowse(int perSource) {
     return _fetchPage(
-      sources: [...WallpaperApiService.searchableSources, "lorempicsum"],
+      sources: [...WallpaperApiService.curatedSources, "lorempicsum"],
       optionsFor: (_, page) => _filteredOptions(page, perSource),
     );
   }
@@ -367,7 +367,7 @@ class _DiscoverPageState extends ConsumerState<DiscoverPage> {
   /// period; the others offer their popular / editor's choice / curated feeds.
   Future<List<Wallpaper>> _fetchTopPicks(int perSource) {
     return _fetchPage(
-      sources: WallpaperApiService.searchableSources,
+      sources: WallpaperApiService.curatedSources,
       key: _topRange,
       optionsFor: (_, page) => FetchOptions(
         page: page,

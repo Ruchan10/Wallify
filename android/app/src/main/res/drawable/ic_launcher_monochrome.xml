@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Single-colour logo for themed icons. Launchers read only the alpha and apply
+     their own tint, so it is line art, with heavier strokes and wider gaps than
+     ic_launcher_foreground.xml to stay legible without colour. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:scaleX="0.066"
+        android:scaleY="0.066"
+        android:translateX="18.8"
+        android:translateY="21.4">
+
+        <!-- Mountains -->
+        <path
+            android:pathData="M176,738L360,528L573,752M415,586L561,419L847,742"
+            android:strokeColor="#FF000000"
+            android:strokeWidth="44"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+
+        <!-- Picture frame, open at the top right for the arrows -->
+        <path
+            android:pathData="M570,200H246A70,70 0 0 0 176,270V777A70,70 0 0 0 246,847H777A70,70 0 0 0 847,777V446"
+            android:strokeColor="#FF000000"
+            android:strokeWidth="44"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+
+        <!-- Sun -->
+        <path
+            android:pathData="M277,371A72,72 0 1 1 421,371A72,72 0 1 1 277,371Z"
+            android:fillColor="#FF000000" />
+
+        <!-- Refresh arrows: arcs, then heads -->
+        <path
+            android:pathData="M648,238A118,118 0 0 1 858.5,194.6M878,290A118,118 0 0 1 667.5,333.4"
+            android:strokeColor="#FF000000"
+            android:strokeWidth="44"
+            android:strokeLineCap="round" />
+        <path
+            android:pathData="M887,168V226H822ZM639,360V302H704Z"
+            android:fillColor="#FF000000"
+            android:strokeColor="#FF000000"
+            android:strokeWidth="30"
+            android:strokeLineJoin="round" />
+    </group>
+</vector>

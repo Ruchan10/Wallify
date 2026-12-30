@@ -43,6 +43,17 @@ void main() {
     );
   });
 
+  test('commons and bing use a smaller size', () {
+    expect(
+      thumb('https://thumb.wikimedia.org/wikipedia/commons/thumb/b/b9/A.jpg/1920px-A.jpg'),
+      'https://thumb.wikimedia.org/wikipedia/commons/thumb/b/b9/A.jpg/960px-A.jpg',
+    );
+    const original = 'https://upload.wikimedia.org/wikipedia/commons/b/b9/A.jpg';
+    expect(thumb(original), original);
+    const bing = 'https://www.bing.com/th?id=OHR.Edinburgh_EN-US6050853867_1080x1920.jpg';
+    expect(thumb(bing), '$bing&w=800');
+  });
+
   test('unknown hosts and local paths are unchanged', () {
     const pixabay = 'https://pixabay.com/get/abc_1280.jpg';
     const local = '/storage/emulated/0/Pictures/a.jpg';

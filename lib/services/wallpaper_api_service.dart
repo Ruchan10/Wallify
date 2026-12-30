@@ -141,7 +141,8 @@ class WallpaperApiService {
       if (isSearch) "query=${Uri.encodeQueryComponent(opts.query!)}",
       "order_by=$orderBy",
       if (opts.purity != null)
-        "content_filter=${opts.purity == "NSFW" ? "high" : "low"}",
+        // "high" is the strict setting.
+        "content_filter=${opts.purity == "SFW" ? "high" : "low"}",
       // Only search takes an orientation, and calls square "squarish" too.
       if (isSearch && opts.orientation != null)
         "orientation=${opts.orientation}",
@@ -307,8 +308,171 @@ class WallpaperApiService {
     return list;
   }
 
+  static const _commonsWidth = 1920;
+  static const _commonsLargeWidth = 3840;
+
+  /// Wikimedia Commons' community-reviewed photos. Needs no key.
+  static Future<List<Wallpaper>> fetchCommons(FetchOptions opts) async {
+    // Search can't filter by orientation, so ask for more and drop the rest.
+    final limit = opts.orientation == null
+        ? opts.perPage.clamp(1, 50)
+        : (opts.perPage * 5).clamp(20, 50);
+    final uri = Uri.https("commons.wikimedia.org", "/w/api.php", {
+      "action": "query",
+      "format": "json",
+      "formatversion": "2",
+      "generator": "search",
+      "gsrnamespace": "6",
+      "gsrsearch": commonsQuery(opts.query),
+      "gsrlimit": "$limit",
+      "gsroffset": "${(opts.page - 1) * limit}",
+      "gsrsort":
+          opts.sorting == "date_added" ? "create_timestamp_desc" : "relevance",
+      "prop": "imageinfo",
+      "iiprop": "url|size",
+      "iiurlwidth": "$_commonsWidth",
+    });
+
+    // Commons often answers "search is too busy" and works moments later.
+    for (var attempt = 0; ; attempt++) {
+      final res = await http
+          .get(uri, headers: const {"User-Agent": "Wallify-App"})
+          .timeout(_timeout);
+      if (res.statusCode != 200) throw SourceException("commons", res.statusCode);
+      final data = jsonDecode(res.body);
+      if (data["error"] == null) {
+        return parseCommons(data, orientation: opts.orientation);
+      }
+      // Just one retry: every feed page waits for its slowest source.
+      if (attempt > 0) throw const SourceException("commons", 503);
+      await Future.delayed(const Duration(seconds: 1));
+    }
+  }
+
+  /// Commons search for [tag] among its reviewed photos, or for the very best
+  /// ones when there is no tag. Keep in step with WallpaperUtils.kt.
+  static String commonsQuery(String? tag) {
+    // Punctuation would be read as search operators.
+    final words = (tag ?? "")
+        .replaceAll(RegExp(r'[^\p{L}\p{M}\p{N}]+', unicode: true), " ")
+        .trim();
+    const featured = "Featured pictures on Wikimedia Commons";
+    final prefix = words.isEmpty
+        ? 'incategory:"$featured"'
+        : '$words incategory:"$featured|Quality images"';
+    return "$prefix filemime:jpeg fileheight:>1919 -nude -nudity";
+  }
+
+  static List<Wallpaper> parseCommons(dynamic data, {String? orientation}) {
+    final pages = data["query"]?["pages"];
+    if (pages is! List) return [];
+    // Pages arrive in no particular order; "index" is the search rank.
+    final ranked = pages.whereType<Map>().toList()
+      ..sort((a, b) => (Wallpaper.parseNum(a["index"]) ?? 0)
+          .compareTo(Wallpaper.parseNum(b["index"]) ?? 0));
+
+    final list = <Wallpaper>[];
+    for (final page in ranked) {
+      final infos = page["imageinfo"];
+      if (infos is! List || infos.isEmpty) continue;
+      final info = infos.first as Map;
+      final fullWidth = Wallpaper.parseNum(info["width"])?.toInt() ?? 0;
+      final fullHeight = Wallpaper.parseNum(info["height"])?.toInt() ?? 0;
+      if (fullWidth <= 0 || fullHeight <= 0) continue;
+      final ratio = fullWidth / fullHeight;
+      final fits = switch (orientation) {
+        "portrait" => ratio < 1,
+        "landscape" => ratio > 1,
+        "squarish" => ratio > 0.9 && ratio < 1.1,
+        _ => true,
+      };
+      if (!fits) continue;
+
+      // Originals can be 50 MB, so use a resized copy; a wide image needs a
+      // larger one to still fill the height of a phone.
+      final target = ratio > 1 ? _commonsLargeWidth : _commonsWidth;
+      final thumb = info["thumburl"] as String?;
+      final resize = thumb != null && fullWidth > target;
+      final raw = resize
+          ? thumb.replaceFirst("/${_commonsWidth}px-", "/${target}px-")
+          : info["url"] as String?;
+      if (raw == null) continue;
+      final width = resize ? target : fullWidth;
+      list.add(
+        Wallpaper(
+          id: "commons_${page["pageid"]}",
+          url: raw.split("?").first, // drops tracking parameters
+          timestamp: DateTime.now(),
+          width: width,
+          height: (width / ratio).round(),
+        ),
+      );
+    }
+    return list;
+  }
+
+  /// Bing's image of the day for the last two weeks, which is all it offers.
+  /// Has no search and needs no key.
+  static Future<List<Wallpaper>> fetchBing(FetchOptions opts) async {
+    if (opts.query != null || opts.page > 2) return [];
+    final res = await http
+        .get(
+          Uri.parse(
+            "https://www.bing.com/HPImageArchive.aspx?format=js"
+            "&idx=${(opts.page - 1) * 8}&n=8&mkt=en-US",
+          ),
+        )
+        .timeout(_timeout);
+    if (res.statusCode != 200) throw SourceException("bing", res.statusCode);
+    return parseBing(jsonDecode(res.body), orientation: opts.orientation);
+  }
+
+  static final _bingName = RegExp(r'OHR\.([^_&]+)_');
+
+  static List<Wallpaper> parseBing(dynamic data, {String? orientation}) {
+    if (orientation == "squarish" || data["images"] is! List) return [];
+    final landscape = orientation == "landscape";
+    // Bing publishes a portrait crop of every image.
+    final size = landscape ? "UHD" : "1080x1920";
+    final list = <Wallpaper>[];
+    for (final item in data["images"]) {
+      final base = item["urlbase"] as String?;
+      final name = base == null ? null : _bingName.firstMatch(base)?[1];
+      if (name == null) continue;
+      list.add(
+        Wallpaper(
+          id: "bing_$name",
+          url: "https://www.bing.com${base}_$size.jpg",
+          timestamp: DateTime.now(),
+          width: landscape ? 3840 : 1080,
+          height: landscape ? 2160 : 1920,
+        ),
+      );
+    }
+    return list;
+  }
+
   /// Every source Discover can search, in display order.
-  static const searchableSources = ["wallhaven", "unsplash", "pixabay", "pexels"];
+  static const searchableSources = [
+    "wallhaven",
+    "unsplash",
+    "pixabay",
+    "pexels",
+    "commons",
+  ];
+
+  static const sourceLabels = {
+    "wallhaven": "Wallhaven",
+    "unsplash": "Unsplash",
+    "pixabay": "Pixabay",
+    "pexels": "Pexels",
+    "commons": "Wikimedia Commons",
+    "bing": "Bing",
+    "lorempicsum": "Lorem Picsum",
+  };
+
+  /// Sources with a "best of" feed: the searchable ones plus Bing.
+  static const curatedSources = [...searchableSources, "bing"];
 
   static Future<List<Wallpaper>> fetchSource(String source, FetchOptions opts) {
     return switch (source) {
@@ -316,6 +480,8 @@ class WallpaperApiService {
       "unsplash" => fetchUnsplash(opts),
       "pixabay" => fetchPixabay(opts),
       "pexels" => fetchPexels(opts),
+      "commons" => fetchCommons(opts),
+      "bing" => fetchBing(opts),
       "lorempicsum" => fetchLoremPicsum(opts),
       _ => Future.value(<Wallpaper>[]),
     };
@@ -331,11 +497,14 @@ class WallpaperApiService {
   }
 
   /// Like [fetchAll], but keeps each source's results apart, in source order.
-  /// A source that failed maps to null.
+  /// A source that failed maps to null; ones switched off in Settings are
+  /// left out.
   static Future<Map<String, List<Wallpaper>?>> fetchEach({
     required List<String> sources,
     required FetchOptions Function(String source) optionsFor,
   }) async {
+    final disabled = await UserSharedPrefs.getDisabledSources();
+    sources = sources.where((s) => !disabled.contains(s)).toList();
     final futures = [
       for (final source in sources)
         fetchSource(source, optionsFor(source))
@@ -372,7 +541,7 @@ class WallpaperApiService {
   /// every source that answered had none, and null when no source could be
   /// reached (offline, rate limited), so a tag isn't flagged by mistake.
   static Future<bool?> validateTag(String tag) async {
-    final sources = ["wallhaven", "unsplash"];
+    final sources = ["wallhaven", "unsplash", "commons"];
     final pixabayKey = await UserSharedPrefs.getPixabayApiKey();
     if (pixabayKey != null && pixabayKey.isNotEmpty) sources.add("pixabay");
     final pexelsKey = await UserSharedPrefs.getPexelsApiKey();

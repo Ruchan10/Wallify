@@ -20,7 +20,7 @@ import 'package:wallify/functions/wallpaper_cache_manager.dart';
 import 'package:wallify/functions/wallpaper_manager.dart';
 import 'package:wallify/core/widget_helper.dart';
 import 'package:wallify/services/wallpaper_api_service.dart';
-import 'package:wallpaper_manager_flutter/wallpaper_manager_flutter.dart';
+import 'package:wallify/core/wallpaper_location.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -40,7 +40,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
 
   /// Tags whose availability check is still running.
   final Set<String> _checkingTags = {};
-  int wallpaperLocation = WallpaperManagerFlutter.bothScreens;
+  int wallpaperLocation = WallpaperLocation.bothScreens;
 
   int _intervalMinutes = 60;
   final TextEditingController _intervalController = TextEditingController(
@@ -84,11 +84,13 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     (key: "constraint_no_faces", label: "No Faces", defaultOn: true),
   ];
   Map<String, bool> _constraintValues = {};
+  bool _changeOnPlugIn = false;
+  Set<String> _disabledSources = {};
 
   static const _locations = [
-    (value: WallpaperManagerFlutter.homeScreen, label: "Home"),
-    (value: WallpaperManagerFlutter.lockScreen, label: "Lock"),
-    (value: WallpaperManagerFlutter.bothScreens, label: "Both"),
+    (value: WallpaperLocation.homeScreen, label: "Home"),
+    (value: WallpaperLocation.lockScreen, label: "Lock"),
+    (value: WallpaperLocation.bothScreens, label: "Both"),
   ];
 
   int? _cacheSize;
@@ -257,6 +259,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
         (c) => UserSharedPrefs.getBool(c.key, defaultValue: c.defaultOn),
       )),
       UserSharedPrefs.getTopPicksRange(),
+      UserSharedPrefs.getBool("changeOnPlugIn", defaultValue: false),
+      UserSharedPrefs.getDisabledSources(),
     ]);
     if (!mounted) return;
 
@@ -273,6 +277,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
       _errorReportingEnabled = results[7] as bool;
       _lastChange = results[8] as DateTime?;
       _topPicksRange = results[10] as String;
+      _changeOnPlugIn = results[11] as bool;
+      _disabledSources = results[12] as Set<String>;
       _constraintValues = {
         for (var i = 0; i < _constraints.length; i++)
           _constraints[i].key: constraintValues[i],
@@ -557,6 +563,71 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     await UserSharedPrefs.saveWallpaperSources(_wallpaperSources);
     _onPoolSettingsChanged();
     updateWidget();
+  }
+
+  /// Switches one image source on or off for Discover and auto-change.
+  Future<void> _setSourceEnabled(String source, bool enabled) async {
+    final disabled = {..._disabledSources};
+    enabled ? disabled.remove(source) : disabled.add(source);
+
+    // Something that works without a key and can search has to stay on, or
+    // Discover and tags would come up empty.
+    final pexelsKey = await UserSharedPrefs.getPexelsApiKey();
+    final pixabayKey = await UserSharedPrefs.getPixabayApiKey();
+    final usable = WallpaperApiService.searchableSources.any(
+      (s) =>
+          !disabled.contains(s) &&
+          (s != "pexels" || (pexelsKey ?? "").isNotEmpty) &&
+          (s != "pixabay" || (pixabayKey ?? "").isNotEmpty),
+    );
+    if (!mounted) return;
+    if (!enabled && !usable) {
+      showSnackBar(
+        context: context,
+        color: Colors.orange,
+        message: "Keep at least one searchable source on",
+      );
+      return;
+    }
+    setState(() => _disabledSources = disabled);
+    await UserSharedPrefs.saveDisabledSources(disabled);
+    WallpaperManager.scheduleRefresh();
+  }
+
+  Future<void> _setChangeOnPlugIn(bool value) async {
+    setState(() => _changeOnPlugIn = value);
+    await UserSharedPrefs.setBool("changeOnPlugIn", value);
+    _rescheduleWorker();
+  }
+
+  Widget _buildImageSources(ColorScheme scheme) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text("Image Sources", style: Theme.of(context).textTheme.titleLarge),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          children: [
+            for (final entry in WallpaperApiService.sourceLabels.entries)
+              FilterChip(
+                label: Text(entry.value),
+                selected: !_disabledSources.contains(entry.key),
+                onSelected: (on) => _setSourceEnabled(entry.key, on),
+                selectedColor: scheme.primaryContainer,
+                backgroundColor: scheme.surfaceContainerHighest,
+              ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Text(
+          "Used by Discover and auto-change. Pexels and Pixabay also need an "
+          "API key; Lorem Picsum only appears in Discover.",
+          style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+        ),
+      ],
+    );
   }
 
   Future<void> _setTopPicksRange(String range) async {
@@ -895,6 +966,11 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                 const Divider(),
                 SizedBox(height: 16),
 
+                // ========== IMAGE SOURCES ==========
+                _buildImageSources(scheme),
+                const Divider(),
+                SizedBox(height: 16),
+
                 // ========== API KEYS ==========
                 Text(
                   "API Keys",
@@ -918,7 +994,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                   scheme: scheme,
                 ),
                 _ApiKeyCaption(
-                  text: "Adds Pexels photos to Discover.",
+                  text: "More wallpapers for Discover and auto-change.",
                   scheme: scheme,
                 ),
                 const SizedBox(height: 12),
@@ -1437,6 +1513,15 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
             fontSize: 12,
             color: scheme.onSurfaceVariant,
           ),
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text("Change when plugged in"),
+          subtitle: const Text(
+            "Also change the wallpaper each time charging starts",
+          ),
+          value: _changeOnPlugIn,
+          onChanged: _setChangeOnPlugIn,
         ),
       ],
     );

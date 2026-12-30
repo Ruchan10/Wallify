@@ -24,6 +24,21 @@ void main() {
       ShownWallpapers.keyFor('https://images.pexels.com/photos/3408744/pexels-photo-3408744.jpeg?auto=compress'),
       'pexels:3408744',
     );
+    // Any size of a Commons file, and every Bing size, is the same image.
+    for (final url in [
+      'https://thumb.wikimedia.org/wikipedia/commons/thumb/b/b9/Space_needle.jpg/1920px-Space_needle.jpg',
+      'https://upload.wikimedia.org/wikipedia/commons/b/b9/Space_needle.jpg?utm_source=x',
+    ]) {
+      expect(ShownWallpapers.keyFor(url), 'commons:Space_needle.jpg');
+    }
+    expect(
+      ShownWallpapers.keyFor('https://www.bing.com/th?id=OHR.CapeNeddick_EN-US2663088849_1080x1920.jpg'),
+      'bing:CapeNeddick',
+    );
+    expect(
+      ShownWallpapers.keyFor('https://www.bing.com/th?id=OHR.Edinburgh_EN-US6050853867_UHD.jpg'),
+      'bing:Edinburgh',
+    );
     expect(ShownWallpapers.keyFor('https://picsum.photos/id/10/2500/1667'), 'picsum:10');
     expect(ShownWallpapers.keyFor('/storage/emulated/0/Pictures/a.jpg'), 'file:/storage/emulated/0/Pictures/a.jpg');
     // An id that is really the url (old entries) is ignored.

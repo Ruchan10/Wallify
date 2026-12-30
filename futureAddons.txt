@@ -1,4 +1,12 @@
-- previous set wallpaper repeats quite frequently, make it so previously set wallpaper pretty much never appear in the future - test
+- make the app icon adapt to material theming
 
-- add more sources
-- Update dependencies and flutter version in .yml
+
+
+
+TODO
+- Set commit: to the full commit hash, because F-Droid no longer wants tags there
+- Get the full hash with git fetch --tags && git rev-parse 1.6.6, and put it in the recipe's commit: line.
+- Create a GitLab account and fork fdroiddata. Keep the fork public.
+- In the fork, create a branch called com.rk.wallify and add the recipe as metadata/com.rk.wallify.yml.
+- Wait for the pipeline to pass. If GitLab asks for a phone number or card, don't enter one; mention it in the merge request instead.
+- Open a merge request titled New app: Wallify, fill in the template, and answer reviewers' questions there.

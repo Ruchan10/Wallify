@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Vector redraw of assets/images/logo.png. Path coordinates are that image's
+     1024px pixels; the group scales them into the 66dp circle that no launcher
+     mask ever crops. Keep in step with ic_launcher_monochrome.xml. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:scaleX="0.066"
+        android:scaleY="0.066"
+        android:translateX="18.8"
+        android:translateY="21.4">
+
+        <!-- Mountains: green on the left of the ridge, teal on the right -->
+        <path android:pathData="M176,738L360,528L415,586L561,419L847,742V777A70,70 0 0 1 777,847H246A70,70 0 0 1 176,777Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="534"
+                    android:startY="787"
+                    android:endX="612"
+                    android:endY="713">
+                    <item android:offset="0" android:color="#FF5AA27C" />
+                    <item android:offset="1" android:color="#FF54A091" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path
+            android:pathData="M176,738L360,528L573,752M415,586L561,419L847,742"
+            android:strokeColor="#FF1D292B"
+            android:strokeWidth="32"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+
+        <!-- Picture frame, open at the top right for the arrows -->
+        <path
+            android:pathData="M598,200H246A70,70 0 0 0 176,270V777A70,70 0 0 0 246,847H777A70,70 0 0 0 847,777V418"
+            android:strokeColor="#FF1D292B"
+            android:strokeWidth="32"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+
+        <!-- Sun -->
+        <path
+            android:pathData="M277,371A72,72 0 1 1 421,371A72,72 0 1 1 277,371Z"
+            android:fillColor="#FFF0CD79"
+            android:strokeColor="#FF1D292B"
+            android:strokeWidth="32" />
+
+        <!-- Refresh arrows: arcs, then heads -->
+        <path
+            android:pathData="M648,238A118,118 0 0 1 858.5,194.6M878,290A118,118 0 0 1 667.5,333.4"
+            android:strokeColor="#FF1D292B"
+            android:strokeWidth="32"
+            android:strokeLineCap="round" />
+        <path
+            android:pathData="M887,168V226H822ZM639,360V302H704Z"
+            android:fillColor="#FF1D292B"
+            android:strokeColor="#FF1D292B"
+            android:strokeWidth="26"
+            android:strokeLineJoin="round" />
+    </group>
+</vector>

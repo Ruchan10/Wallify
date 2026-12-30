@@ -61,6 +61,7 @@ object WallpaperUtils {
 
     /** Downloads failing in a row before a run stops trying the network. */
     private const val MAX_NETWORK_FAILURES = 3
+    private const val PLUG_IN_QUIET_MILLIS = 5 * 60_000L
 
     const val CHANGE_NOTIFICATION_ID = 1001
 
@@ -240,12 +241,14 @@ object WallpaperUtils {
      * Changes the wallpaper. If another change is running it waits for that one
      * instead, and doesn't change the wallpaper a second time once it succeeds.
      * Automatic runs ([isManual] false) also skip when the constraints aren't met
-     * or the wallpaper changed recently. [isStopped] aborts before anything is
-     * applied.
+     * or the wallpaper changed recently; for [isPlugIn] runs, which the user expects
+     * on every plug-in, that is minutes rather than half an interval. [isStopped]
+     * aborts before anything is applied.
      */
     fun downloadAndSetWallpaperBackground(
         context: Context,
         isManual: Boolean = false,
+        isPlugIn: Boolean = false,
         isStopped: () -> Boolean = { false },
     ): ChangeResult {
         val lastChangeBefore = lastChangeMillis(context)
@@ -268,20 +271,25 @@ object WallpaperUtils {
                 WorkerLogger.i(context, "Wallify", "Wallpaper changed while waiting, not changing it again")
                 return if (isManual) ChangeResult.CHANGED else ChangeResult.SKIPPED
             }
-            return changeWallpaperLocked(context, isManual, isStopped)
+            return changeWallpaperLocked(context, isManual, isPlugIn, isStopped)
         } finally {
             changeStatus = null
             changeLock.unlock()
         }
     }
 
-    private fun changeWallpaperLocked(context: Context, isManual: Boolean, isStopped: () -> Boolean): ChangeResult {
+    private fun changeWallpaperLocked(
+        context: Context,
+        isManual: Boolean,
+        isPlugIn: Boolean,
+        isStopped: () -> Boolean,
+    ): ChangeResult {
         try {
             WorkerLogger.i(context, "Wallify", "Starting background wallpaper change check (manual=$isManual)")
             Log.d("Wallify", "Starting background wallpaper change (no Activity)")
 
             if (!isManual) {
-                if (changedRecently(context)) return ChangeResult.SKIPPED
+                if (changedRecently(context, isPlugIn)) return ChangeResult.SKIPPED
                 val (met, reason) = checkConstraints(context)
                 if (!met) {
                     WorkerLogger.w(context, "Wallify", "Skipping wallpaper change: $reason")
@@ -964,7 +972,8 @@ object WallpaperUtils {
             val tagsJson = prefs.getString("flutter.tags", null)
             val savedTags = if (!tagsJson.isNullOrEmpty()) {
                 try {
-                    val arr = org.json.JSONArray(tagsJson)
+                    // Flutter saves lists as a marker, "!" and the JSON.
+                    val arr = org.json.JSONArray(tagsJson.substring(tagsJson.indexOf('[')))
                     (0 until arr.length()).map { arr.getString(it) }.filter { it.isNotBlank() }
                 } catch (_: Exception) { emptyList() }
             } else emptyList()
@@ -983,24 +992,36 @@ object WallpaperUtils {
             // Always pull the best-rated wallpapers.
             val q = java.net.URLEncoder.encode(tag, "UTF-8")
 
-            var wallhaven = fetchFromWallhaven("https://wallhaven.cc/api/v1/search?q=$q&categories=100&purity=100&ratios=portrait&sorting=toplist&topRange=1M&order=desc&page=$page")
-            if (wallhaven.isEmpty()) {
+            val on = enabledSources(prefs)
+            var wallhaven = if ("wallhaven" !in on) emptyList() else
+                fetchFromWallhaven("https://wallhaven.cc/api/v1/search?q=$q&categories=100&purity=100&ratios=portrait&sorting=toplist&topRange=1M&order=desc&page=$page")
+            if (wallhaven.isEmpty() && "wallhaven" in on) {
                 // Niche tags may have nothing in the last month's toplist.
                 wallhaven = fetchFromWallhaven("https://wallhaven.cc/api/v1/search?q=$q&categories=100&purity=100&ratios=portrait&sorting=toplist&topRange=1y&order=desc&page=$page")
             }
             WorkerLogger.i(context, "Wallify", "Wallhaven toplist: ${wallhaven.size} wallpapers")
             urls.addAll(wallhaven)
 
-            val unsplash = fetchFromUnsplash(context, "https://api.unsplash.com/search/photos?query=$q&orientation=portrait&content_filter=high&order_by=relevant&per_page=30&page=$page")
+            val unsplash = if ("unsplash" !in on) emptyList() else
+                fetchFromUnsplash(context, "https://api.unsplash.com/search/photos?query=$q&orientation=portrait&content_filter=high&order_by=relevant&per_page=30&page=$page")
             WorkerLogger.i(context, "Wallify", "Unsplash: ${unsplash.size} wallpapers")
             urls.addAll(unsplash)
 
             val pixabayApiKey = prefs.getString("flutter.pixabay_api_key", null)
-            if (!pixabayApiKey.isNullOrEmpty()) {
+            if (!pixabayApiKey.isNullOrEmpty() && "pixabay" in on) {
                 val pixabay = fetchFromPixabay("https://pixabay.com/api/?key=$pixabayApiKey&q=$q&image_type=photo&orientation=vertical&safesearch=true&order=popular&per_page=30&page=$page")
                 WorkerLogger.i(context, "Wallify", "Pixabay popular: ${pixabay.size} wallpapers")
                 urls.addAll(pixabay)
             }
+
+            val pexels = if ("pexels" !in on) emptyList() else
+                fetchFromPexels(prefs, "https://api.pexels.com/v1/search?query=$q&orientation=portrait&per_page=30&page=$page")
+            WorkerLogger.i(context, "Wallify", "Pexels: ${pexels.size} wallpapers")
+            urls.addAll(pexels)
+
+            val commons = if ("commons" !in on) emptyList() else fetchFromCommons(tag, page)
+            WorkerLogger.i(context, "Wallify", "Wikimedia Commons: ${commons.size} wallpapers")
+            urls.addAll(commons)
             }
 
             if (urls.isEmpty()) Log.w("Wallify", "No wallpapers found from any source (page $page)")
@@ -1014,7 +1035,8 @@ object WallpaperUtils {
     /**
      * The best portrait wallpapers of each source for the user's Top Picks period
      * (flutter.topPicksRange). Only Wallhaven ranks by period; Unsplash and
-     * Pixabay contribute their popular / editor's choice feeds.
+     * Pixabay contribute their popular / editor's choice feeds, Pexels its
+     * curated one, Commons its featured pictures and Bing its images of the day.
      */
     private fun fetchTopPicks(
         context: Context,
@@ -1025,21 +1047,43 @@ object WallpaperUtils {
             "1d", "1w", "1M", "1y" -> r
             else -> "1w"
         }
-        val wallhaven = fetchFromWallhaven("https://wallhaven.cc/api/v1/search?purity=100&ratios=portrait&sorting=toplist&topRange=$range&order=desc&page=$page")
+        val on = enabledSources(prefs)
+        val wallhaven = if ("wallhaven" !in on) emptyList() else
+            fetchFromWallhaven("https://wallhaven.cc/api/v1/search?purity=100&ratios=portrait&sorting=toplist&topRange=$range&order=desc&page=$page")
         WorkerLogger.i(context, "Wallify", "Top picks ($range) Wallhaven: ${wallhaven.size}")
 
-        val unsplash = fetchFromUnsplash(context, "https://api.unsplash.com/photos?order_by=popular&per_page=30&page=$page")
+        val unsplash = if ("unsplash" !in on) emptyList() else
+            fetchFromUnsplash(context, "https://api.unsplash.com/photos?order_by=popular&per_page=30&page=$page")
         WorkerLogger.i(context, "Wallify", "Top picks Unsplash: ${unsplash.size}")
 
         val pixabayApiKey = prefs.getString("flutter.pixabay_api_key", null)
-        val pixabay = if (pixabayApiKey.isNullOrEmpty()) emptyList() else
+        val pixabay = if (pixabayApiKey.isNullOrEmpty() || "pixabay" !in on) emptyList() else
             fetchFromPixabay("https://pixabay.com/api/?key=$pixabayApiKey&image_type=photo&orientation=vertical&safesearch=true&editors_choice=true&order=popular&per_page=30&page=$page")
         WorkerLogger.i(context, "Wallify", "Top picks Pixabay: ${pixabay.size}")
+
+        val pexels = if ("pexels" !in on) emptyList() else
+            fetchFromPexels(prefs, "https://api.pexels.com/v1/curated?per_page=30&page=$page")
+        WorkerLogger.i(context, "Wallify", "Top picks Pexels: ${pexels.size}")
+
+        val commons = if ("commons" !in on) emptyList() else fetchFromCommons(null, page)
+        WorkerLogger.i(context, "Wallify", "Top picks Commons: ${commons.size}")
+
+        // Bing has only two pages, so cycle through them however deep the others
+        // are. Skip it once they run out: an empty page is what restarts them.
+        // With no other source on, let it run out itself.
+        val others = listOf(wallhaven, unsplash, pixabay, pexels, commons)
+        val bing = when {
+            "bing" !in on -> emptyList()
+            on.none { it != "bing" && it != "lorempicsum" } -> fetchFromBing(page)
+            others.all { it.isEmpty() } -> emptyList()
+            else -> fetchFromBing((page - 1) % 2 + 1)
+        }
+        WorkerLogger.i(context, "Wallify", "Top picks Bing: ${bing.size}")
 
         // Alternate sources so no single one dominates the pool.
         val merged = mutableListOf<FetchedWallpaper>()
         val urls = mutableSetOf<String>()
-        val lists = listOf(wallhaven, unsplash, pixabay)
+        val lists = others + listOf(bing)
         for (i in 0 until (lists.maxOfOrNull { it.size } ?: 0)) {
             lists.forEach { list -> list.getOrNull(i)?.let { if (urls.add(it.url)) merged.add(it) } }
         }
@@ -1070,8 +1114,7 @@ object WallpaperUtils {
         try {
             val prefs = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
             val key = prefs.getString("flutter.unsplash_api_key", null)
-                ?: prefs.getString("unsplash_api_key", null)
-            if (key.isNullOrEmpty()) return urls
+                ?: DEFAULT_UNSPLASH_KEY
             val connection = URL(apiUrl).openConnection() as HttpURLConnection
             connection.setRequestProperty("Authorization", "Client-ID $key")
             connection.connectTimeout = 15000
@@ -1085,6 +1128,8 @@ object WallpaperUtils {
             }
             for (i in 0 until data.length()) {
                 val item = data.getJSONObject(i)
+                // The popular feed can't be limited to portrait.
+                if (item.optInt("width") > item.optInt("height")) continue
                 val urlsObj = item.getJSONObject("urls")
                 urls.add(FetchedWallpaper(urlsObj.getString("regular"), item.optString("id").ifEmpty { null }))
             }
@@ -1113,6 +1158,117 @@ object WallpaperUtils {
             Log.e("Wallify", "Pixabay fetch failed: ${e.message}")
         }
         return urls
+    }
+
+    /** Same as UserSharedPrefs.defaultUnsplashKey, for when the user has none. */
+    private const val DEFAULT_UNSPLASH_KEY = "yTBcYNAtnRHbrYMn2p4DrBiqzOAfdH9nyexQQtJWO-E"
+
+    private val allSources = setOf("wallhaven", "unsplash", "pixabay", "pexels", "commons", "bing", "lorempicsum")
+
+    /** Every source except those switched off in Settings. */
+    private fun enabledSources(prefs: android.content.SharedPreferences): Set<String> =
+        allSources - (prefs.getString("flutter.disabledSources", "") ?: "").split(",").toSet()
+
+    /** Portrait photos from Pexels, which needs the user's own key. */
+    private fun fetchFromPexels(prefs: android.content.SharedPreferences, apiUrl: String): List<FetchedWallpaper> {
+        val urls = mutableListOf<FetchedWallpaper>()
+        val key = prefs.getString("flutter.pexels_api_key", null)
+        if (key.isNullOrEmpty()) return urls
+        try {
+            val photos = fetchJson(apiUrl, authorization = key).getJSONArray("photos")
+            for (i in 0 until photos.length()) {
+                val item = photos.getJSONObject(i)
+                // The curated feed can't be limited to portrait.
+                if (item.optInt("width") > item.optInt("height")) continue
+                val original = item.optJSONObject("src")?.optString("original").orEmpty()
+                if (original.isEmpty()) continue
+                // Originals run to tens of MB.
+                urls.add(FetchedWallpaper("$original?auto=compress&cs=tinysrgb&w=1920", item.optString("id").ifEmpty { null }))
+            }
+        } catch (e: Exception) {
+            Log.e("Wallify", "Pexels fetch failed: ${e.message}")
+        }
+        return urls
+    }
+
+    private const val COMMONS_PAGE_SIZE = 50
+    private const val COMMONS_WIDTH = 1920
+    private val nonWord = Regex("[^\\p{L}\\p{M}\\p{N}]+")
+    private val bingName = Regex("OHR\\.([^_&]+)_")
+
+    /**
+     * Portrait photos from Wikimedia Commons' reviewed collections. Keep the query
+     * in step with commonsQuery in lib/services/wallpaper_api_service.dart.
+     */
+    private fun fetchFromCommons(tag: String?, page: Int): List<FetchedWallpaper> {
+        val urls = mutableListOf<FetchedWallpaper>()
+        try {
+            // Punctuation would be read as search operators.
+            val words = (tag ?: "").replace(nonWord, " ").trim()
+            val featured = "Featured pictures on Wikimedia Commons"
+            val prefix = if (words.isEmpty()) "incategory:\"$featured\"" else "$words incategory:\"$featured|Quality images\""
+            val search = java.net.URLEncoder.encode("$prefix filemime:jpeg fileheight:>1919 -nude -nudity", "UTF-8")
+            val apiUrl = "https://commons.wikimedia.org/w/api.php?action=query&format=json&formatversion=2" +
+                "&generator=search&gsrnamespace=6&gsrsearch=$search&gsrlimit=$COMMONS_PAGE_SIZE" +
+                "&gsroffset=${(page - 1) * COMMONS_PAGE_SIZE}&gsrsort=relevance" +
+                "&prop=imageinfo&iiprop=url%7Csize&iiurlwidth=$COMMONS_WIDTH"
+
+            var json = fetchJson(apiUrl)
+            // Commons often answers "search is too busy" and works moments later.
+            for (retry in 1..2) {
+                if (!json.has("error")) break
+                Thread.sleep(retry * 1000L)
+                json = fetchJson(apiUrl)
+            }
+            json.optJSONObject("error")?.let { throw IOException(it.optString("code")) }
+
+            val pages = json.optJSONObject("query")?.optJSONArray("pages") ?: return urls
+            // Pages arrive in no particular order; "index" is the search rank.
+            val ranked = (0 until pages.length()).map { pages.getJSONObject(it) }.sortedBy { it.optInt("index") }
+            for (item in ranked) {
+                val info = item.optJSONArray("imageinfo")?.optJSONObject(0) ?: continue
+                val width = info.optInt("width")
+                // Search can't filter by orientation.
+                if (width <= 0 || info.optInt("height") <= width) continue
+                // Originals can be 50 MB, so use the resized copy.
+                val url = info.optString(if (width > COMMONS_WIDTH) "thumburl" else "url").substringBefore('?')
+                if (url.isNotEmpty()) urls.add(FetchedWallpaper(url, "commons_${item.optLong("pageid")}"))
+            }
+        } catch (e: Exception) {
+            Log.e("Wallify", "Commons fetch failed: ${e.message}")
+        }
+        return urls
+    }
+
+    /** Bing's image of the day for the last two weeks, in its portrait crop. */
+    private fun fetchFromBing(page: Int): List<FetchedWallpaper> {
+        val urls = mutableListOf<FetchedWallpaper>()
+        if (page > 2) return urls
+        try {
+            val images = fetchJson("https://www.bing.com/HPImageArchive.aspx?format=js&idx=${(page - 1) * 8}&n=8&mkt=en-US")
+                .getJSONArray("images")
+            for (i in 0 until images.length()) {
+                val base = images.getJSONObject(i).optString("urlbase")
+                val name = bingName.find(base)?.groupValues?.get(1) ?: continue
+                urls.add(FetchedWallpaper("https://www.bing.com${base}_1080x1920.jpg", "bing_$name"))
+            }
+        } catch (e: Exception) {
+            Log.e("Wallify", "Bing fetch failed: ${e.message}")
+        }
+        return urls
+    }
+
+    private fun fetchJson(apiUrl: String, authorization: String? = null): JSONObject {
+        val connection = URL(apiUrl).openConnection() as HttpURLConnection
+        try {
+            connection.connectTimeout = 15000
+            connection.readTimeout = 15000
+            connection.setRequestProperty("User-Agent", "Wallify-App")
+            if (authorization != null) connection.setRequestProperty("Authorization", authorization)
+            return JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+        } finally {
+            connection.disconnect()
+        }
     }
 
     private fun isRemote(path: String) = path.startsWith("http://") || path.startsWith("https://")
@@ -1262,12 +1418,13 @@ object WallpaperUtils {
      * WorkManager re-running work the system stopped, or a run that queued up
      * while another trigger changed the wallpaper.
      */
-    private fun changedRecently(context: Context): Boolean {
+    private fun changedRecently(context: Context, isPlugIn: Boolean): Boolean {
         val prefs = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
         val last = lastChangeMillis(context)
         if (last <= 0L) return false
         val elapsed = System.currentTimeMillis() - last
-        if (elapsed !in 0 until WorkManagerExt.intervalMinutes(prefs) * 60_000L / 2) return false
+        val quietMillis = if (isPlugIn) PLUG_IN_QUIET_MILLIS else WorkManagerExt.intervalMinutes(prefs) * 60_000L / 2
+        if (elapsed !in 0 until quietMillis) return false
         WorkerLogger.i(context, "Wallify", "Skipping wallpaper change: it changed ${elapsed / 60_000} min ago")
         return true
     }
